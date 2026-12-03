@@ -3,6 +3,7 @@ import { Keyboard, Loader2, Mic, Send, Square, X } from 'lucide-react';
 import { findNearestStation, type ComputedRoute, type MetroStation } from '../data/puneMetro';
 import type { FoundItemPublic } from '../lib/supabase';
 import { TRANSLATIONS, type AppLang } from '../lib/i18n';
+import { safeFetchJson } from '../lib/http';
 
 export interface PlaceCandidate {
   id: string;
@@ -210,7 +211,7 @@ export default function CommandBar({
         }
       }
 
-      const res = await fetch('/api/command', {
+      const { ok, data, error } = await safeFetchJson<CommandPayload & { error?: string }>('/api/command', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -220,11 +221,10 @@ export default function CommandBar({
           userLng: coords?.lng,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || 'Command parsing failed.');
+      if (!ok || !data) {
+        throw new Error(error || 'Command parsing failed.');
       }
-      if (data.quotaExceeded) {
+      if ('quotaExceeded' in data && data.quotaExceeded) {
         onQuotaExceeded?.();
       }
       if (data.action_type === 'UNKNOWN') {

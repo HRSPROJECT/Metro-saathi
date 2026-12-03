@@ -12,6 +12,7 @@ import type {
   MapPoint,
   RouteLegMetrics,
 } from './PuneMetroMap';
+import { safeReadJson } from '../lib/http';
 
 interface LeafletOsmMapProps {
   selectedOriginId: string;
@@ -146,15 +147,15 @@ async function fetchOsrmLeg(
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(4500) });
     if (!res.ok) return null;
-    const data = (await res.json()) as {
+    const data = await safeReadJson<{
       routes?: Array<{
         distance?: number;
         duration?: number;
         geometry?: { coordinates?: Array<[number, number]> };
         legs?: Array<{ steps?: OsrmStepRaw[] }>;
       }>;
-    };
-    const r = data.routes?.[0];
+    }>(res);
+    const r = data?.routes?.[0];
     const rawCoords = r?.geometry?.coordinates;
     if (!rawCoords || rawCoords.length < 2) return null;
 

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { FoundItemPublic, LostClaimRequest } from '../lib/supabase';
 import { TRANSLATIONS, type AppLang } from '../lib/i18n';
+import { safeFetchJson } from '../lib/http';
 
 export type LostFoundState = 'BROWSE' | 'CLAIM_FORM' | 'CLAIM_PASS';
 
@@ -64,13 +65,15 @@ export default function LostFoundFlow({
       setErrorMsg(null);
       setAlertSaved(false);
       try {
-        const res = await fetch('/api/lost-found/search', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: queryStr.trim() }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data?.error || 'Unable to load found items.');
+        const { ok, data, error } = await safeFetchJson<{ items?: FoundItemPublic[] }>(
+          '/api/lost-found/search',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query: queryStr.trim() }),
+          }
+        );
+        if (!ok || !data) throw new Error(error || 'Unable to load found items.');
         onItemsLoaded(queryStr.trim(), Array.isArray(data.items) ? data.items : []);
       } catch (err: any) {
         setErrorMsg(err?.message || 'Unable to load found items.');
@@ -90,12 +93,16 @@ export default function LostFoundFlow({
 
   const handleSaveAlert = async () => {
     try {
-      const res = await fetch('/api/lost-found/alerts', {
+      const { ok, error } = await safeFetchJson('/api/lost-found/alerts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: lastQuery || searchText || 'Unlisted lost item' }),
       });
-      if (res.ok) setAlertSaved(true);
+      if (ok) {
+        setAlertSaved(true);
+      } else {
+        setErrorMsg(error || 'Could not notify station desk right now.');
+      }
     } catch {
       setErrorMsg('Could not notify station desk right now.');
     }
@@ -108,7 +115,10 @@ export default function LostFoundFlow({
     setErrorMsg(null);
 
     try {
-      const res = await fetch('/api/lost-found/claim-request', {
+      const { ok, data, error } = await safeFetchJson<{
+        claim?: LostClaimRequest;
+        item?: FoundItemPublic;
+      }>('/api/lost-found/claim-request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -118,8 +128,9 @@ export default function LostFoundFlow({
           submittedDetail: submittedDetail.trim(),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Could not submit online claim.');
+      if (!ok || !data?.claim || !data?.item) {
+        throw new Error(error || 'Could not submit online claim.');
+      }
       setClaimantName('');
       setClaimantPhone('');
       setSubmittedDetail('');

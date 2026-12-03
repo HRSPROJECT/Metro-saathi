@@ -29,6 +29,7 @@ import {
   type ComputedRoute,
   type MetroStation,
 } from '../data/puneMetro';
+import { safeFetchJson } from '../lib/http';
 import {
   estimateCabOptions,
   haversineKmBetweenPoints,
@@ -606,7 +607,7 @@ export default function TripFlow({
 
         if (fsmState === 'PREVIEW' && previewRoute) {
           try {
-            const res = await fetch('/api/route-preview', {
+            const { ok, data } = await safeFetchJson<any>('/api/route-preview', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -625,8 +626,7 @@ export default function TripFlow({
                 userLng: coords.lng,
               }),
             });
-            const data = await res.json();
-            if (res.ok && data.action_type === 'TRIP_PLAN') {
+            if (ok && data?.action_type === 'TRIP_PLAN') {
               setLegMetrics({});
               onEnterPreview({
                 route: data.route,
@@ -658,7 +658,7 @@ export default function TripFlow({
     setErrorMsg(null);
     setLegMetrics({});
     try {
-      const res = await fetch('/api/route-preview', {
+      const { ok, data, error } = await safeFetchJson<any>('/api/route-preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -669,8 +669,7 @@ export default function TripFlow({
           userLng: userCoords?.lng,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Could not preview route.');
+      if (!ok || !data) throw new Error(error || 'Could not preview route.');
       if (data.quotaExceeded) onQuotaExceeded();
       if (data.action_type === 'DISAMBIGUATE_PLACE' && onEnterDisambiguate) {
         onEnterDisambiguate({
@@ -741,13 +740,12 @@ export default function TripFlow({
         };
       }
 
-      const res = await fetch('/api/route-preview', {
+      const { ok, data, error } = await safeFetchJson<any>('/api/route-preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bodyPayload),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Could not compute route.');
+      if (!ok || !data) throw new Error(error || 'Could not compute route.');
       if (data.quotaExceeded) onQuotaExceeded();
 
       if (data.action_type === 'DISAMBIGUATE_PLACE' && onEnterDisambiguate) {

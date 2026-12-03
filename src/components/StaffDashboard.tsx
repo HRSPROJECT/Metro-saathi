@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { PUNE_METRO_STATIONS } from '../data/puneMetro';
 import { uploadLostItemPhoto, type FoundItemStaff } from '../lib/supabase';
+import { safeFetchJson } from '../lib/http';
 
 export interface StaffAuthSession {
   token: string;
@@ -87,15 +88,17 @@ export default function StaffDashboard({
     if (!staffAuth) return;
     setIsLoadingInventory(true);
     try {
-      const res = await fetch('/api/staff/items', {
-        headers: { Authorization: `Bearer ${staffAuth.token}` },
-      });
-      if (res.status === 401 || res.status === 403) {
+      const { ok, status, data } = await safeFetchJson<{ items?: FoundItemStaff[] }>(
+        '/api/staff/items',
+        {
+          headers: { Authorization: `Bearer ${staffAuth.token}` },
+        }
+      );
+      if (status === 401 || status === 403) {
         onStaffLogout();
         return;
       }
-      const data = await res.json();
-      if (res.ok && Array.isArray(data.items)) {
+      if (ok && Array.isArray(data?.items)) {
         setInventory(data.items);
       }
     } catch {
@@ -167,24 +170,26 @@ export default function StaffDashboard({
       ]);
       setPreviewUrl(uploadedUrl);
 
-      const res = await fetch('/api/staff-ingest', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${staffAuth.token}`,
-        },
-        body: JSON.stringify({
-          imageBase64,
-          mimeType: file.type || 'image/jpeg',
-          stationName,
-        }),
-      });
-      if (res.status === 401 || res.status === 403) {
+      const { ok, status, data, error } = await safeFetchJson<{ extracted?: ExtractedDraft }>(
+        '/api/staff-ingest',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffAuth.token}`,
+          },
+          body: JSON.stringify({
+            imageBase64,
+            mimeType: file.type || 'image/jpeg',
+            stationName,
+          }),
+        }
+      );
+      if (status === 401 || status === 403) {
         onStaffLogout();
         return;
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Could not extract item attributes.');
+      if (!ok || !data?.extracted) throw new Error(error || 'Could not extract item attributes.');
       setDraft(data.extracted);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Photo analysis failed.');
@@ -199,25 +204,27 @@ export default function StaffDashboard({
     setErrorMsg(null);
 
     try {
-      const res = await fetch('/api/staff/items', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${staffAuth.token}`,
-        },
-        body: JSON.stringify({
-          image_url: previewUrl,
-          station_name: stationName,
-          ...draft,
-        }),
-      });
-      if (res.status === 401 || res.status === 403) {
+      const { ok, status, data, error } = await safeFetchJson<{ item?: FoundItemStaff }>(
+        '/api/staff/items',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffAuth.token}`,
+          },
+          body: JSON.stringify({
+            image_url: previewUrl,
+            station_name: stationName,
+            ...draft,
+          }),
+        }
+      );
+      if (status === 401 || status === 403) {
         onStaffLogout();
         return;
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Failed to save item.');
-      setInventory((prev) => [data.item, ...prev]);
+      if (!ok || !data?.item) throw new Error(error || 'Failed to save item.');
+      setInventory((prev) => [data.item!, ...prev]);
       setSaveSuccessMsg(
         `Logged ${draft.primary_color} ${draft.category} at ${stationName}.`
       );
@@ -237,20 +244,22 @@ export default function StaffDashboard({
     setClaimErrorById((prev) => ({ ...prev, [itemId]: '' }));
 
     try {
-      const res = await fetch('/api/staff/claim', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${staffAuth.token}`,
-        },
-        body: JSON.stringify({ itemId, otp, directPhysicalCheck }),
-      });
-      if (res.status === 401 || res.status === 403) {
+      const { ok, status, data, error } = await safeFetchJson<{ item?: FoundItemStaff | null }>(
+        '/api/staff/claim',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffAuth.token}`,
+          },
+          body: JSON.stringify({ itemId, otp, directPhysicalCheck }),
+        }
+      );
+      if (status === 401 || status === 403) {
         onStaffLogout();
         return;
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Could not release item.');
+      if (!ok || !data) throw new Error(error || 'Could not release item.');
       setInventory((prev) => prev.map((it) => (it.id === itemId && data.item ? data.item : it)));
       setOtpInputs((prev) => ({ ...prev, [itemId]: '' }));
     } catch (err: any) {
@@ -267,22 +276,24 @@ export default function StaffDashboard({
     setReviewingClaimId(claimId);
     setClaimErrorById((prev) => ({ ...prev, [itemId]: '' }));
     try {
-      const res = await fetch('/api/staff/claim-review', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${staffAuth.token}`,
-        },
-        body: JSON.stringify({ claimId, decision }),
-      });
-      if (res.status === 401 || res.status === 403) {
+      const { ok, status, data, error } = await safeFetchJson<{ item?: FoundItemStaff }>(
+        '/api/staff/claim-review',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffAuth.token}`,
+          },
+          body: JSON.stringify({ claimId, decision }),
+        }
+      );
+      if (status === 401 || status === 403) {
         onStaffLogout();
         return;
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Could not update claim status.');
+      if (!ok || !data) throw new Error(error || 'Could not update claim status.');
       if (data.item) {
-        setInventory((prev) => prev.map((it) => (it.id === itemId ? data.item : it)));
+        setInventory((prev) => prev.map((it) => (it.id === itemId ? data.item! : it)));
       }
     } catch (err: any) {
       setClaimErrorById((prev) => ({

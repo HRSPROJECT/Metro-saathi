@@ -111,7 +111,7 @@ async function startServer() {
 
   // Health endpoint
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'MetroFlow Pune API' });
+    res.json({ ok: true, service: 'Metro Saathi API' });
   });
 
   // 0. Authentication & Single-Admin / Staff RBAC Endpoints
@@ -786,8 +786,8 @@ async function startServer() {
       });
 
       res.status(201).json({ ticket });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Failed to issue ticket.' });
+    } catch {
+      res.status(500).json({ error: 'Failed to issue ticket.' });
     }
   });
 
@@ -796,8 +796,8 @@ async function startServer() {
       const userId = String(req.query.userId || 'demo-commuter-01');
       const tickets = await listTicketsForUser(userId);
       res.json({ tickets });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Failed to fetch tickets.' });
+    } catch {
+      res.status(500).json({ error: 'Failed to fetch tickets.' });
     }
   });
 
@@ -807,8 +807,8 @@ async function startServer() {
       const query = String(req.query.q || '').trim();
       const items = await listPublicFoundItems(query);
       res.json({ query, items });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Unable to load found items.' });
+    } catch {
+      res.status(500).json({ error: 'Unable to load found items.' });
     }
   });
 
@@ -821,8 +821,8 @@ async function startServer() {
         items,
         match: items[0] ?? null,
       });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Search failed.' });
+    } catch {
+      res.status(500).json({ error: 'Unable to search found items right now.' });
     }
   });
 
@@ -919,8 +919,8 @@ async function startServer() {
             ? `Verification limit reached. Visit ${item.station_name} Helpdesk with ID.`
             : 'That detail did not match our station record. 1 attempt remaining.',
       });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Verification failed.' });
+    } catch {
+      res.status(500).json({ error: 'Verification failed. Please try again.' });
     }
   });
 
@@ -936,8 +936,8 @@ async function startServer() {
         mimeType: String(mimeType),
       });
       res.json({ transcript: parsed.transcript });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Could not transcribe answer.' });
+    } catch {
+      res.status(500).json({ error: 'Could not transcribe answer.' });
     }
   });
 
@@ -950,8 +950,8 @@ async function startServer() {
       }
       const alert = await saveLostAlert(String(query), String(contactHint || 'Commuter Session'));
       res.status(201).json({ alert });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Failed to save alert.' });
+    } catch {
+      res.status(500).json({ error: 'Failed to save alert.' });
     }
   });
 
@@ -983,8 +983,8 @@ async function startServer() {
     try {
       const items = await listAllFoundItemsStaff();
       res.json({ items });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Failed to load station inventory.' });
+    } catch {
+      res.status(500).json({ error: 'Failed to load station inventory.' });
     }
   });
 
@@ -1019,8 +1019,8 @@ async function startServer() {
       });
 
       res.status(201).json({ item: created });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Failed to save item to station log.' });
+    } catch {
+      res.status(500).json({ error: 'Failed to save item to station log.' });
     }
   });
 
@@ -1046,8 +1046,8 @@ async function startServer() {
       const items = await listAllFoundItemsStaff();
       const updated = items.find((i) => i.id === item.id) ?? null;
       res.json({ item: updated });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Failed to mark item claimed.' });
+    } catch {
+      res.status(500).json({ error: 'Failed to mark item claimed.' });
     }
   });
 
@@ -1074,6 +1074,25 @@ async function startServer() {
     }
   });
 
+  // Ensure unmatched /api/* routes always return JSON (never fall through to HTML SPA fallback)
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'Service endpoint unavailable.' });
+  });
+
+  // Global Express JSON error boundary for API routes (e.g. malformed request JSON or payload limit)
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    if (req.path.startsWith('/api')) {
+      const status = typeof err?.status === 'number' && err.status >= 400 ? err.status : 400;
+      res.status(status).json({ error: 'Unable to process request right now.' });
+      return;
+    }
+    next(err);
+  });
+
   // Vite Dev Middleware or Static Production Build
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
@@ -1090,7 +1109,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`MetroFlow Pune server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Metro Saathi server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

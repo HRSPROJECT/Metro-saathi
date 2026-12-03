@@ -100,6 +100,18 @@ interface RawPlaceHit {
   source: 'places_api' | 'google_geocoding' | 'web_search' | 'osm_nominatim';
 }
 
+async function safeParseResponseJson<T>(res: Response): Promise<T | null> {
+  try {
+    const raw = (await res.text()).trim();
+    if (!raw || (!raw.startsWith('{') && !raw.startsWith('['))) {
+      return null;
+    }
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
 async function searchPlacesTextApi(
   textQuery: string,
   pageSize = 6
@@ -137,7 +149,7 @@ async function searchPlacesTextApi(
       return { hits: [], quotaExceeded: true };
     }
 
-    const data = (await res.json()) as {
+    const data = await safeParseResponseJson<{
       places?: Array<{
         id?: string;
         displayName?: { text?: string };
@@ -146,7 +158,11 @@ async function searchPlacesTextApi(
         location?: { latitude?: number; longitude?: number };
       }>;
       error?: { status?: string };
-    };
+    }>(res);
+
+    if (!data) {
+      return { hits: [], quotaExceeded: false };
+    }
 
     if (data.error?.status === 'RESOURCE_EXHAUSTED') {
       return { hits: [], quotaExceeded: true };
@@ -201,14 +217,18 @@ async function geocodeAddressV4(
       return { hit: null, quotaExceeded: true };
     }
 
-    const data = (await res.json()) as {
+    const data = await safeParseResponseJson<{
       results?: Array<{
         placeId?: string;
         formattedAddress?: string;
         location?: { latitude?: number; longitude?: number };
       }>;
       error?: { status?: string };
-    };
+    }>(res);
+
+    if (!data) {
+      return { hit: null, quotaExceeded: false };
+    }
 
     if (data.error?.status === 'RESOURCE_EXHAUSTED') {
       return { hit: null, quotaExceeded: true };
@@ -257,14 +277,20 @@ async function searchNominatimPune(
     });
     if (!res.ok) return [];
 
-    const rows = (await res.json()) as Array<{
-      place_id?: number;
-      name?: string;
-      display_name?: string;
-      type?: string;
-      lat?: string;
-      lon?: string;
-    }>;
+    const rows = await safeParseResponseJson<
+      Array<{
+        place_id?: number;
+        name?: string;
+        display_name?: string;
+        type?: string;
+        lat?: string;
+        lon?: string;
+      }>
+    >(res);
+
+    if (!Array.isArray(rows)) {
+      return [];
+    }
 
     const hits: RawPlaceHit[] = [];
     for (const row of rows) {

@@ -11,6 +11,7 @@ import {
   UserX,
 } from 'lucide-react';
 import { PUNE_METRO_STATIONS } from '../data/puneMetro';
+import { safeFetchJson } from '../lib/http';
 
 export interface AdminAuthSession {
   token: string;
@@ -77,9 +78,12 @@ export default function AdminDashboard({
   const fetchAuthStatus = useCallback(async () => {
     setStatusLoading(true);
     try {
-      const res = await fetch('/api/auth/status');
-      const data = await res.json();
-      if (res.ok) {
+      const { ok, data } = await safeFetchJson<{
+        adminClaimed?: boolean;
+        usingEnvAdminPasscode?: boolean;
+        adminUsernameHint?: string;
+      }>('/api/auth/status');
+      if (ok && data) {
         setAdminClaimed(Boolean(data.adminClaimed));
         setUsingEnvAdminPasscode(Boolean(data.usingEnvAdminPasscode));
         if (data.adminUsernameHint) {
@@ -97,15 +101,17 @@ export default function AdminDashboard({
     if (!adminAuth) return;
     setStaffLoading(true);
     try {
-      const res = await fetch('/api/admin/staff', {
-        headers: { Authorization: `Bearer ${adminAuth.token}` },
-      });
-      if (res.status === 401 || res.status === 403) {
+      const { ok, status, data } = await safeFetchJson<{ staff?: StaffAccountRow[] }>(
+        '/api/admin/staff',
+        {
+          headers: { Authorization: `Bearer ${adminAuth.token}` },
+        }
+      );
+      if (status === 401 || status === 403) {
         onAdminLogout();
         return;
       }
-      const data = await res.json();
-      if (res.ok && Array.isArray(data.staff)) {
+      if (ok && Array.isArray(data?.staff)) {
         setStaffList(data.staff);
       }
     } catch {
@@ -141,7 +147,10 @@ export default function AdminDashboard({
 
     setAuthSubmitting(true);
     try {
-      const res = await fetch('/api/auth/admin/claim', {
+      const { ok, data, error } = await safeFetchJson<{
+        token?: string;
+        user?: AdminAuthSession['user'];
+      }>('/api/auth/admin/claim', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -150,8 +159,9 @@ export default function AdminDashboard({
           fullName: fullName.trim(),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Could not initialize admin account.');
+      if (!ok || !data?.token || !data?.user) {
+        throw new Error(error || 'Could not initialize admin account.');
+      }
       setPassword('');
       setConfirmPassword('');
       setAdminClaimed(true);
@@ -172,27 +182,29 @@ export default function AdminDashboard({
     setCreateSubmitting(true);
 
     try {
-      const res = await fetch('/api/admin/staff', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminAuth.token}`,
-        },
-        body: JSON.stringify({
-          fullName: newStaffFullName.trim(),
-          username: newStaffUsername.trim(),
-          stationName: newStaffStation,
-          password: newStaffPassword,
-        }),
-      });
-      if (res.status === 401 || res.status === 403) {
+      const { ok, status, data, error } = await safeFetchJson<{ staff?: StaffAccountRow }>(
+        '/api/admin/staff',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminAuth.token}`,
+          },
+          body: JSON.stringify({
+            fullName: newStaffFullName.trim(),
+            username: newStaffUsername.trim(),
+            stationName: newStaffStation,
+            password: newStaffPassword,
+          }),
+        }
+      );
+      if (status === 401 || status === 403) {
         onAdminLogout();
         return;
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Could not create staff login.');
+      if (!ok || !data?.staff) throw new Error(error || 'Could not create staff login.');
 
-      setStaffList((prev) => [data.staff, ...prev]);
+      setStaffList((prev) => [data.staff!, ...prev]);
       setActionMsg(
         `Created staff account @${data.staff.username} assigned to ${data.staff.stationName}. They can now log in via Sign In.`
       );
@@ -211,21 +223,23 @@ export default function AdminDashboard({
     setBusyStaffId(staff.id);
     setActionError(null);
     try {
-      const res = await fetch(`/api/admin/staff/${encodeURIComponent(staff.id)}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminAuth.token}`,
-        },
-        body: JSON.stringify({ active: !staff.active }),
-      });
-      if (res.status === 401 || res.status === 403) {
+      const { ok, status, data, error } = await safeFetchJson<{ staff?: StaffAccountRow }>(
+        `/api/admin/staff/${encodeURIComponent(staff.id)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminAuth.token}`,
+          },
+          body: JSON.stringify({ active: !staff.active }),
+        }
+      );
+      if (status === 401 || status === 403) {
         onAdminLogout();
         return;
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Could not update staff status.');
-      setStaffList((prev) => prev.map((s) => (s.id === staff.id ? data.staff : s)));
+      if (!ok || !data?.staff) throw new Error(error || 'Could not update staff status.');
+      setStaffList((prev) => prev.map((s) => (s.id === staff.id ? data.staff! : s)));
     } catch (err: any) {
       setActionError(err?.message || 'Update failed.');
     } finally {
@@ -241,20 +255,22 @@ export default function AdminDashboard({
     setBusyStaffId(staffId);
     setActionError(null);
     try {
-      const res = await fetch(`/api/admin/staff/${encodeURIComponent(staffId)}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminAuth.token}`,
-        },
-        body: JSON.stringify({ password: resetPasswordVal }),
-      });
-      if (res.status === 401 || res.status === 403) {
+      const { ok, status, data, error } = await safeFetchJson<{ staff?: StaffAccountRow }>(
+        `/api/admin/staff/${encodeURIComponent(staffId)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminAuth.token}`,
+          },
+          body: JSON.stringify({ password: resetPasswordVal }),
+        }
+      );
+      if (status === 401 || status === 403) {
         onAdminLogout();
         return;
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Could not update password.');
+      if (!ok || !data?.staff) throw new Error(error || 'Could not update password.');
       setActionMsg(`Password updated for @${data.staff.username}.`);
       setResetTargetId(null);
       setResetPasswordVal('');
@@ -270,17 +286,19 @@ export default function AdminDashboard({
     setBusyStaffId(staff.id);
     setActionError(null);
     try {
-      const res = await fetch(`/api/admin/staff/${encodeURIComponent(staff.id)}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${adminAuth.token}` },
-      });
-      if (res.status === 401 || res.status === 403) {
+      const { ok, status, error } = await safeFetchJson(
+        `/api/admin/staff/${encodeURIComponent(staff.id)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${adminAuth.token}` },
+        }
+      );
+      if (status === 401 || status === 403) {
         onAdminLogout();
         return;
       }
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data?.error || 'Could not delete staff user.');
+      if (!ok) {
+        throw new Error(error || 'Could not delete staff user.');
       }
       setStaffList((prev) => prev.filter((s) => s.id !== staff.id));
       setConfirmDeleteId(null);

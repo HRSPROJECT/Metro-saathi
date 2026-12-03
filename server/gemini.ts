@@ -17,6 +17,25 @@ function getClient(): GoogleGenAI {
   });
 }
 
+function safeParseModelJson<T>(rawText: string): T | null {
+  const cleaned = rawText
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return null;
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    const match = cleaned.match(/\{[\s\S]*\}/);
+    if (!match) return null;
+    try {
+      return JSON.parse(match[0]) as T;
+    } catch {
+      return null;
+    }
+  }
+}
+
 export interface ParsedCommandIntent {
   action_type: 'TRIP_PLAN' | 'LOST_SEARCH' | 'UNKNOWN';
   transcript: string;
@@ -116,7 +135,18 @@ Rules:
     throw new Error('Empty JSON response from Gemini intent parser.');
   }
 
-  const parsed = JSON.parse(rawText) as ParsedCommandIntent;
+  const parsed = safeParseModelJson<ParsedCommandIntent>(rawText);
+  if (!parsed) {
+    return {
+      action_type: 'UNKNOWN',
+      transcript: input.text || '',
+      language_detected: 'en',
+      origin_station: null,
+      destination_landmark: null,
+      passenger_count: 1,
+      lost_item_query: null,
+    };
+  }
   return {
     action_type: parsed.action_type || 'UNKNOWN',
     transcript: parsed.transcript || input.text || '',
@@ -274,7 +304,11 @@ Analyze the uploaded photo of a recovered item at ${input.stationName} station a
   if (!rawText) {
     throw new Error('Empty JSON response from Gemini vision extractor.');
   }
-  return JSON.parse(rawText) as StaffExtractedItem;
+  const extracted = safeParseModelJson<StaffExtractedItem>(rawText);
+  if (!extracted) {
+    throw new Error('Could not parse item details from image.');
+  }
+  return extracted;
 }
 
 export async function verifyOwnershipAnswerWithAI(input: {
@@ -319,13 +353,14 @@ Does the commuter's answer reasonably identify the ground truth detail?`,
         },
       },
     });
-    const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+    const parsed = safeParseModelJson<{
       verified: boolean;
       confidenceNote: string;
-    };
+    }>(response.text ?? '{}');
     return {
-      verified: Boolean(parsed.verified),
-      confidenceNote: parsed.confidenceNote || (parsed.verified ? 'Verified' : 'Detail did not match.'),
+      verified: Boolean(parsed?.verified),
+      confidenceNote:
+        parsed?.confidenceNote || (parsed?.verified ? 'Verified' : 'Detail did not match.'),
     };
   } catch {
     return {

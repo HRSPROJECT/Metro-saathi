@@ -7,6 +7,7 @@ import {
   type UserRole,
 } from '../lib/supabase';
 import { TRANSLATIONS, type AppLang } from '../lib/i18n';
+import { safeFetchJson } from '../lib/http';
 
 export interface UnifiedAuthResult {
   id: string;
@@ -45,7 +46,17 @@ export default function AuthModal({ isOpen, lang, onClose, onAuthenticated }: Au
     try {
       if (mode === 'signin') {
         // Unified server login checks Admin -> Staff -> Local Commuter seamlessly
-        const res = await fetch('/api/auth/login', {
+        const { ok, status, data, error } = await safeFetchJson<{
+          token?: string;
+          user?: {
+            id: string;
+            role: UserRole;
+            fullName: string;
+            email?: string;
+            username?: string;
+            stationName?: string;
+          };
+        }>('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -53,9 +64,8 @@ export default function AuthModal({ isOpen, lang, onClose, onAuthenticated }: Au
             password,
           }),
         });
-        const data = await res.json();
 
-        if (res.ok && data.user) {
+        if (ok && data?.user) {
           setPassword('');
           onAuthenticated({
             id: data.user.id,
@@ -71,7 +81,7 @@ export default function AuthModal({ isOpen, lang, onClose, onAuthenticated }: Au
         }
 
         // If identifier is an email and Supabase is configured, try Supabase Auth too
-        if (res.status === 401 && trimmedId.includes('@') && isSupabaseConfigured) {
+        if (status === 401 && trimmedId.includes('@') && isSupabaseConfigured) {
           const supaData = await signInWithEmail(trimmedId, password);
           if (supaData.user) {
             setPassword('');
@@ -89,12 +99,15 @@ export default function AuthModal({ isOpen, lang, onClose, onAuthenticated }: Au
           }
         }
 
-        throw new Error(data?.error || 'Invalid email/username or password.');
+        throw new Error(error || 'Invalid email/username or password.');
       }
 
       // Commuter account creation
       if (!isSupabaseConfigured) {
-        const res = await fetch('/api/auth/commuter/signup', {
+        const { ok, data, error } = await safeFetchJson<{
+          token?: string;
+          user?: { id: string; email?: string; fullName: string };
+        }>('/api/auth/commuter/signup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -103,9 +116,8 @@ export default function AuthModal({ isOpen, lang, onClose, onAuthenticated }: Au
             fullName: fullName.trim(),
           }),
         });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data?.error || 'Could not create commuter account.');
+        if (!ok || !data?.user) {
+          throw new Error(error || 'Could not create commuter account.');
         }
         setPassword('');
         onAuthenticated({
