@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BellRing,
@@ -84,9 +84,13 @@ export default function LostFoundFlow({
     [onItemsLoaded]
   );
 
-  // Auto-load station inventory on initial mount if empty and no query yet
+  const hasAutoLoadedRef = useRef(false);
+
+  // Auto-load station inventory once on initial mount if empty and no query yet
   useEffect(() => {
+    if (hasAutoLoadedRef.current) return;
     if (fsmState === 'BROWSE' && items.length === 0 && !lastQuery) {
+      hasAutoLoadedRef.current = true;
       fetchItems('');
     }
   }, [fsmState, items.length, lastQuery, fetchItems]);

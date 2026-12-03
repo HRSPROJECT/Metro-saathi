@@ -1,12 +1,12 @@
 import express from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import {
   PUNE_METRO_STATIONS,
   computeMetroRoute,
   findNearestStation,
   getStationByNameOrId,
+  haversineKm,
 } from './src/data/puneMetro.ts';
 import {
   extractFoundItemFromPhoto,
@@ -105,7 +105,47 @@ function toDestPointFromGeo(geo: GeocodeMatchResult) {
   };
 }
 
-async function startServer() {
+interface CachedStreetRoute {
+  expiresAt: number;
+  data: {
+    source: 'osrm' | 'fallback';
+    coords: [number, number][];
+    distanceKm: number;
+    minutes: number;
+    viaRoad?: string;
+    steps: Array<{
+      instruction: string;
+      distanceMeters: number;
+      durationMinutes: number;
+      maneuverType: string;
+      modifier?: string;
+      roadName?: string;
+    }>;
+  };
+}
+
+const STREET_ROUTE_CACHE = new Map<string, CachedStreetRoute>();
+const STREET_CACHE_TTL_MS = 15 * 60 * 1000;
+let osrmCooldownUntil = 0;
+
+function formatOsrmStepText(
+  step: { name?: string; maneuver?: { type?: string; modifier?: string } },
+  destName: string
+): string {
+  const mType = step.maneuver?.type || 'continue';
+  const mod = step.maneuver?.modifier ? `${step.maneuver.modifier} ` : '';
+  const road = step.name?.trim() ? ` onto ${step.name.trim()}` : '';
+  if (mType === 'depart') return `Head ${mod || 'forward'}${road}`;
+  if (mType === 'arrive') return `Arrive at ${destName}`;
+  if (mType === 'turn') return `Turn ${mod || 'ahead'}${road}`;
+  if (mType === 'new name') return `Continue${road}`;
+  if (mType === 'fork') return `Keep ${mod || 'straight'}${road}`;
+  if (mType === 'roundabout' || mType === 'rotary') return `Take roundabout${road}`;
+  if (mType === 'end of road') return `At end of road, turn ${mod || 'ahead'}${road}`;
+  return `Continue ${mod}${road}`.trim();
+}
+
+export function createApiApp(): express.Express {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
 
@@ -611,9 +651,16 @@ async function startServer() {
         transcript: intent.transcript,
         language_detected: intent.language_detected,
       });
-    } catch {
-      res.status(500).json({
-        error: 'Unable to process voice command right now. Please type your destination below.',
+    } catch (err: any) {
+      const rawMsg = String(err?.message || '').toUpperCase();
+      const isQuota =
+        Number(err?.status ?? err?.code ?? 0) === 429 ||
+        rawMsg.includes('429') ||
+        rawMsg.includes('RESOURCE_EXHAUSTED');
+      res.status(isQuota ? 503 : 500).json({
+        error: isQuota
+          ? 'Voice service is temporarily busy. Please try again in a few seconds or select a destination below.'
+          : 'Unable to process voice command right now. Please type your destination below.',
       });
     }
   });
@@ -745,6 +792,155 @@ async function startServer() {
       });
     } catch {
       res.status(500).json({ error: 'Unable to find that route right now. Please try another Pune location.' });
+    }
+  });
+
+  // 2b. Cached Street Routing Proxy (Prevents browser OSRM 429 errors on Vercel/production)
+  app.get('/api/street-route', async (req, res) => {
+    const fromLat = Number(req.query.fromLat);
+    const fromLng = Number(req.query.fromLng);
+    const toLat = Number(req.query.toLat);
+    const toLng = Number(req.query.toLng);
+    const mode = req.query.mode === 'DRIVING' ? 'DRIVING' : 'WALKING';
+    const destLabel = String(req.query.destLabel || 'Metro Station').trim() || 'Metro Station';
+
+    if (
+      !Number.isFinite(fromLat) ||
+      !Number.isFinite(fromLng) ||
+      !Number.isFinite(toLat) ||
+      !Number.isFinite(toLng)
+    ) {
+      res.status(400).json({ error: 'Valid coordinates are required.' });
+      return;
+    }
+
+    const cacheKey = `${mode}:${fromLat.toFixed(4)},${fromLng.toFixed(4)}->${toLat.toFixed(4)},${toLng.toFixed(4)}`;
+    const cached = STREET_ROUTE_CACHE.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.data);
+      return;
+    }
+
+    const fallbackKm = Number(haversineKm(fromLat, fromLng, toLat, toLng).toFixed(2));
+    const fallbackMinutes = Math.max(
+      1,
+      Math.round(mode === 'WALKING' ? fallbackKm * 12 : fallbackKm * 3 + 2)
+    );
+    const fallbackPayload: CachedStreetRoute['data'] = {
+      source: 'fallback',
+      coords: [
+        [fromLat, fromLng],
+        [toLat, toLng],
+      ],
+      distanceKm: fallbackKm,
+      minutes: fallbackMinutes,
+      steps: [
+        {
+          instruction: `Head toward ${destLabel}`,
+          distanceMeters: Math.round(fallbackKm * 1000),
+          durationMinutes: fallbackMinutes,
+          maneuverType: 'depart',
+        },
+      ],
+    };
+
+    if (Date.now() < osrmCooldownUntil) {
+      res.json(fallbackPayload);
+      return;
+    }
+
+    try {
+      const profile = mode === 'WALKING' ? 'foot' : 'driving';
+      const url = `https://router.project-osrm.org/route/v1/${profile}/${fromLng},${fromLat};${toLng},${toLat}?overview=full&geometries=geojson&steps=true`;
+      const upstream = await fetch(url, {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'MetroSaathi-Pune/1.0',
+        },
+        signal: AbortSignal.timeout(4000),
+      });
+
+      if (upstream.status === 429) {
+        osrmCooldownUntil = Date.now() + 60 * 1000;
+        res.json(fallbackPayload);
+        return;
+      }
+
+      if (!upstream.ok) {
+        res.json(fallbackPayload);
+        return;
+      }
+
+      const rawText = (await upstream.text()).trim();
+      if (!rawText.startsWith('{')) {
+        res.json(fallbackPayload);
+        return;
+      }
+
+      const data = JSON.parse(rawText) as {
+        routes?: Array<{
+          distance?: number;
+          duration?: number;
+          geometry?: { coordinates?: Array<[number, number]> };
+          legs?: Array<{
+            steps?: Array<{
+              distance?: number;
+              duration?: number;
+              name?: string;
+              maneuver?: { type?: string; modifier?: string };
+            }>;
+          }>;
+        }>;
+      };
+
+      const r = data?.routes?.[0];
+      const rawCoords = r?.geometry?.coordinates;
+      if (!rawCoords || rawCoords.length < 2) {
+        res.json(fallbackPayload);
+        return;
+      }
+
+      const rawSteps = r?.legs?.[0]?.steps || [];
+      const steps = rawSteps.map((s) => {
+        const distMeters = Math.max(0, Math.round(s.distance ?? 0));
+        const durMins = Math.max(
+          1,
+          Math.round(mode === 'WALKING' ? (distMeters / 1000) * 12 : (s.duration ?? 60) / 60)
+        );
+        return {
+          instruction: formatOsrmStepText(s, destLabel),
+          distanceMeters: distMeters,
+          durationMinutes: durMins,
+          maneuverType: s.maneuver?.type || 'continue',
+          modifier: s.maneuver?.modifier,
+          roadName: s.name?.trim() || undefined,
+        };
+      });
+
+      const primaryRoad = steps.find((s) => s.roadName && s.roadName.length > 1)?.roadName;
+      const distanceKm = Number(((r?.distance ?? 0) / 1000 || fallbackKm).toFixed(2));
+      const minutes = Math.max(
+        1,
+        Math.round(mode === 'WALKING' ? ((r?.distance ?? 0) / 1000) * 12 : (r?.duration ?? 240) / 60)
+      );
+
+      const result: CachedStreetRoute['data'] = {
+        source: 'osrm',
+        coords: rawCoords.map(([lng, lat]) => [lat, lng]),
+        distanceKm,
+        minutes,
+        viaRoad: primaryRoad,
+        steps: steps.length > 0 ? steps : fallbackPayload.steps,
+      };
+
+      if (STREET_ROUTE_CACHE.size > 500) {
+        const oldestKey = STREET_ROUTE_CACHE.keys().next().value;
+        if (oldestKey) STREET_ROUTE_CACHE.delete(oldestKey);
+      }
+      STREET_ROUTE_CACHE.set(cacheKey, { expiresAt: Date.now() + STREET_CACHE_TTL_MS, data: result });
+      res.json(result);
+    } catch {
+      res.json(fallbackPayload);
     }
   });
 
@@ -1093,8 +1289,17 @@ async function startServer() {
     next(err);
   });
 
-  // Vite Dev Middleware or Static Production Build
+  return app;
+}
+
+export const apiApp = createApiApp();
+
+async function startServer() {
+  const app = apiApp;
+
+  // Vite Dev Middleware or Static Production Build (standalone Node server only)
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1113,4 +1318,8 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
+  startServer();
+}
+
+export default apiApp;

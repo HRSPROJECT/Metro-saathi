@@ -670,7 +670,6 @@ export default function TripFlow({
         }),
       });
       if (!ok || !data) throw new Error(error || 'Could not preview route.');
-      if (data.quotaExceeded) onQuotaExceeded();
       if (data.action_type === 'DISAMBIGUATE_PLACE' && onEnterDisambiguate) {
         onEnterDisambiguate({
           field: data.field,
@@ -746,7 +745,6 @@ export default function TripFlow({
         body: JSON.stringify(bodyPayload),
       });
       if (!ok || !data) throw new Error(error || 'Could not compute route.');
-      if (data.quotaExceeded) onQuotaExceeded();
 
       if (data.action_type === 'DISAMBIGUATE_PLACE' && onEnterDisambiguate) {
         onEnterDisambiguate({

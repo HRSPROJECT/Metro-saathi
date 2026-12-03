@@ -1,6 +1,49 @@
 import { GoogleGenAI, Type } from '@google/genai';
 
-const GEMINI_MODEL = 'gemini-2.5-flash';
+const GEMINI_MODEL = 'gemini-4-hydrogen';
+const GEMINI_LITE_FALLBACK = 'gemini-3.1-flash-lite';
+
+function isRateLimitOrBusyError(err: unknown): boolean {
+  const anyErr = err as { status?: number; code?: number; message?: string } | undefined;
+  const status = Number(anyErr?.status ?? anyErr?.code ?? 0);
+  const msg = String(anyErr?.message || err || '').toUpperCase();
+  return (
+    status === 429 ||
+    status === 503 ||
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('RATE_LIMIT')
+  );
+}
+
+async function generateWithRetry(
+  ai: GoogleGenAI,
+  buildRequest: (model: string) => Parameters<GoogleGenAI['models']['generateContent']>[0]
+) {
+  const attempts: Array<{ model: string; waitMs: number }> = [
+    { model: GEMINI_MODEL, waitMs: 550 },
+    { model: GEMINI_MODEL, waitMs: 1200 },
+    { model: GEMINI_LITE_FALLBACK, waitMs: 0 },
+  ];
+
+  let lastErr: unknown;
+  for (let i = 0; i < attempts.length; i++) {
+    const { model, waitMs } = attempts[i];
+    try {
+      return await ai.models.generateContent(buildRequest(model));
+    } catch (err) {
+      lastErr = err;
+      if (!isRateLimitOrBusyError(err) || i === attempts.length - 1) {
+        throw err;
+      }
+      if (waitMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+    }
+  }
+  throw lastErr;
+}
 
 function getClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -88,8 +131,8 @@ Rules:
     throw new Error('Either audio or text command must be provided.');
   }
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
+  const response = await generateWithRetry(ai, (model) => ({
+    model,
     contents: { parts },
     config: {
       systemInstruction,
@@ -128,7 +171,7 @@ Rules:
         required: ['action_type', 'transcript', 'language_detected', 'passenger_count'],
       },
     },
-  });
+  }));
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {
@@ -186,13 +229,13 @@ Return ONLY valid JSON matching this exact structure (no extra prose):
   ]
 }`;
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
+  const response = await generateWithRetry(ai, (model) => ({
+    model,
     contents: prompt,
     config: {
       tools: [{ googleSearch: {} }],
     },
-  });
+  }));
 
   const text = (response.text ?? '').trim();
   const jsonMatch = text.match(/\{[\s\S]*\}/);
@@ -257,8 +300,8 @@ Analyze the uploaded photo of a recovered item at ${input.stationName} station a
 - verification_question: One clear, concise question asking the claimant about that secret_verification_detail without giving the answer away.
 - search_tags: 5 to 8 lowercase keywords (item type, color, brand if visible, common synonyms).`;
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
+  const response = await generateWithRetry(ai, (model) => ({
+    model,
     contents: {
       parts: [
         {
@@ -298,7 +341,7 @@ Analyze the uploaded photo of a recovered item at ${input.stationName} station a
         ],
       },
     },
-  });
+  }));
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {
@@ -333,8 +376,8 @@ export async function verifyOwnershipAnswerWithAI(input: {
   // Semantic check via Gemini 2.5 Flash for multilingual / paraphrased answers
   try {
     const ai = getClient();
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const response = await generateWithRetry(ai, (model) => ({
+      model,
       contents: `Verification question asked to commuter: "${input.question}"
 Ground truth secret detail on item: "${input.secretDetail}"
 Commuter's answer (may be in English, Hindi, or Marathi): "${input.userAnswer}"
@@ -352,7 +395,7 @@ Does the commuter's answer reasonably identify the ground truth detail?`,
           required: ['verified', 'confidenceNote'],
         },
       },
-    });
+    }));
     const parsed = safeParseModelJson<{
       verified: boolean;
       confidenceNote: string;

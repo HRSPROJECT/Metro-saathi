@@ -20,7 +20,22 @@ const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSessionSecret(): string {
   const configured = process.env.SESSION_SECRET?.trim();
-  return configured && configured.length >= 16 ? configured : EPHEMERAL_SESSION_SECRET;
+  if (configured && configured.length >= 16) return configured;
+
+  const seedParts = [
+    process.env.ADMIN_PASSCODE,
+    process.env.SUPABASE_SERVICE_ROLE_KEY,
+    process.env.GEMINI_API_KEY,
+    process.env.VERCEL_PROJECT_ID,
+  ].filter((v): v is string => Boolean(v && v.trim().length > 0));
+
+  if (seedParts.length > 0) {
+    return crypto
+      .createHash('sha256')
+      .update(`metro-saathi-session:${seedParts.join('|')}`)
+      .digest('hex');
+  }
+  return EPHEMERAL_SESSION_SECRET;
 }
 
 export function hashPassword(password: string): string {

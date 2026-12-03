@@ -71,6 +71,11 @@ export async function safeFetchJson<T = Record<string, any>>(
       const raw = await res.text();
       const parsed = tryParseJson<T>(raw);
 
+      if (res.status === 429 && attempt < maxAttempts) {
+        await delay(700);
+        continue;
+      }
+
       if (parsed !== null) {
         const rawErr =
           parsed && typeof parsed === 'object' && 'error' in (parsed as Record<string, unknown>)
@@ -86,6 +91,7 @@ export async function safeFetchJson<T = Record<string, any>>(
 
       const isTransientGatewayStatus =
         res.status === 404 ||
+        res.status === 429 ||
         res.status === 502 ||
         res.status === 503 ||
         res.status === 504 ||

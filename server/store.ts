@@ -61,7 +61,9 @@ interface LocalDbState {
   commuter_users: CommuterUserRecord[];
 }
 
-const STORE_FILE = path.resolve(process.cwd(), '.metroflow_store.json');
+const BUNDLED_STORE_FILE = path.resolve(process.cwd(), '.metroflow_store.json');
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const STORE_FILE = IS_SERVERLESS ? '/tmp/.metroflow_store.json' : BUNDLED_STORE_FILE;
 
 const SEEDED_ITEMS: (FoundItemStaff & { verification_question: string; counter_location: string })[] = [
   {
@@ -140,24 +142,32 @@ function getSupabaseAdmin(): SupabaseClient | null {
 }
 
 function loadLocalStore(): LocalDbState {
-  try {
-    if (fs.existsSync(STORE_FILE)) {
-      const raw = fs.readFileSync(STORE_FILE, 'utf-8');
-      const parsed = JSON.parse(raw) as Partial<LocalDbState>;
-      if (Array.isArray(parsed.found_items) && Array.isArray(parsed.tickets)) {
-        return {
-          tickets: parsed.tickets,
-          found_items: parsed.found_items,
-          claim_requests: Array.isArray(parsed.claim_requests) ? parsed.claim_requests : [],
-          lost_alerts: Array.isArray(parsed.lost_alerts) ? parsed.lost_alerts : [],
-          admin_account: parsed.admin_account ?? null,
-          staff_users: Array.isArray(parsed.staff_users) ? parsed.staff_users : [],
-          commuter_users: Array.isArray(parsed.commuter_users) ? parsed.commuter_users : [],
-        };
+  const candidates =
+    STORE_FILE !== BUNDLED_STORE_FILE ? [STORE_FILE, BUNDLED_STORE_FILE] : [STORE_FILE];
+  for (const filePath of candidates) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const raw = fs.readFileSync(filePath, 'utf-8');
+        const parsed = JSON.parse(raw) as Partial<LocalDbState>;
+        if (Array.isArray(parsed.found_items) && Array.isArray(parsed.tickets)) {
+          const loaded: LocalDbState = {
+            tickets: parsed.tickets,
+            found_items: parsed.found_items,
+            claim_requests: Array.isArray(parsed.claim_requests) ? parsed.claim_requests : [],
+            lost_alerts: Array.isArray(parsed.lost_alerts) ? parsed.lost_alerts : [],
+            admin_account: parsed.admin_account ?? null,
+            staff_users: Array.isArray(parsed.staff_users) ? parsed.staff_users : [],
+            commuter_users: Array.isArray(parsed.commuter_users) ? parsed.commuter_users : [],
+          };
+          if (filePath !== STORE_FILE) {
+            saveLocalStore(loaded);
+          }
+          return loaded;
+        }
       }
+    } catch {
+      // Try next source or re-seed
     }
-  } catch {
-    // Re-seed if store file is unreadable
   }
   const initial: LocalDbState = {
     tickets: [],

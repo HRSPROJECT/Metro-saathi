@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Globe, LogOut, UserCheck } from 'lucide-react';
 import { findNearestStation, type ComputedRoute } from './data/puneMetro';
@@ -208,6 +208,11 @@ export default function App() {
       setLostState('BROWSE');
     }
   };
+
+  const handleLostItemsLoaded = useCallback((query: string, items: FoundItemPublic[]) => {
+    setLostQuery(query);
+    setLostItems(items);
+  }, []);
 
   const activeAccountLabel = adminAuth
     ? `${adminAuth.user.fullName} (Admin)`
@@ -497,10 +502,7 @@ export default function App() {
                 items={lostItems}
                 selectedItem={selectedLostItem}
                 submittedClaim={submittedClaim}
-                onItemsLoaded={(query, items) => {
-                  setLostQuery(query);
-                  setLostItems(items);
-                }}
+                onItemsLoaded={handleLostItemsLoaded}
                 onSelectItemForClaim={(item) => {
                   setSelectedLostItem(item);
                   setLostState('CLAIM_FORM');

@@ -14,6 +14,7 @@ import {
   type MetroStation,
 } from '../data/puneMetro';
 import LeafletOsmMap from './LeafletOsmMap';
+import { safeFetchJson } from '../lib/http';
 
 export interface MapPoint {
   name: string;
@@ -92,6 +93,89 @@ function formatShortStationName(name: string): string {
     .replace('Chhatrapati ', '');
 }
 
+const GOOGLE_ROUTE_CACHE = new Map<
+  string,
+  {
+    path: Array<{ lat: number; lng: number }>;
+    distanceKm: number;
+    minutes: number;
+    viaRoad?: string;
+    steps: RouteAccessStep[];
+  }
+>();
+
+const STREET_FALLBACK_IN_FLIGHT = new Map<
+  string,
+  Promise<{
+    path: Array<{ lat: number; lng: number }>;
+    distanceKm: number;
+    minutes: number;
+    viaRoad?: string;
+    steps: RouteAccessStep[];
+  } | null>
+>();
+
+let routesApiCooldownUntil = 0;
+
+async function fetchStreetFallbackForGoogle(
+  routeKey: string,
+  from: { lat: number; lng: number },
+  to: { lat: number; lng: number },
+  mode: 'WALKING' | 'DRIVING',
+  destLabel: string
+) {
+  const cached = GOOGLE_ROUTE_CACHE.get(routeKey);
+  if (cached) return cached;
+
+  const existing = STREET_FALLBACK_IN_FLIGHT.get(routeKey);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const params = new URLSearchParams({
+        fromLat: from.lat.toFixed(5),
+        fromLng: from.lng.toFixed(5),
+        toLat: to.lat.toFixed(5),
+        toLng: to.lng.toFixed(5),
+        mode,
+        destLabel,
+      });
+      const { ok, data } = await safeFetchJson<{
+        coords?: [number, number][];
+        distanceKm?: number;
+        minutes?: number;
+        viaRoad?: string;
+        steps?: RouteAccessStep[];
+      }>(`/api/street-route?${params.toString()}`);
+
+      if (!ok || !data || !Array.isArray(data.coords) || data.coords.length < 2) {
+        return null;
+      }
+
+      const result = {
+        path: data.coords.map(([lat, lng]) => ({ lat, lng })),
+        distanceKm: Number(data.distanceKm ?? 0),
+        minutes: Math.max(1, Number(data.minutes ?? 1)),
+        viaRoad: data.viaRoad,
+        steps: Array.isArray(data.steps) ? data.steps : [],
+      };
+      if (GOOGLE_ROUTE_CACHE.size > 200) {
+        const oldest = GOOGLE_ROUTE_CACHE.keys().next().value;
+        if (oldest) GOOGLE_ROUTE_CACHE.delete(oldest);
+      }
+      GOOGLE_ROUTE_CACHE.set(routeKey, result);
+      return result;
+    } catch {
+      return null;
+    } finally {
+      STREET_FALLBACK_IN_FLIGHT.delete(routeKey);
+    }
+  })();
+
+  STREET_FALLBACK_IN_FLIGHT.set(routeKey, task);
+  return task;
+}
+
 function RouteOverlays({
   route,
   selectedOriginId,
@@ -104,7 +188,6 @@ function RouteOverlays({
   focusAccessNonce,
   isWalkNavActive,
   onLegMetrics,
-  onQuotaExceeded,
 }: {
   route: ComputedRoute | null;
   selectedOriginId: string;
@@ -117,7 +200,6 @@ function RouteOverlays({
   focusAccessNonce?: number;
   isWalkNavActive?: boolean;
   onLegMetrics?: (metrics: RouteLegMetrics) => void;
-  onQuotaExceeded?: () => void;
 }) {
   const map = useMap();
   const mapsLib = useMapsLibrary('maps');
@@ -385,37 +467,116 @@ function RouteOverlays({
       });
     };
 
-    const drawCasedFallback = () => {
+    const drawCasedPath = (path: Array<{ lat: number; lng: number }>) => {
+      if (cancelled || path.length < 2) return;
+      accessPolylinesRef.current.forEach((p) => p.setMap(null));
+      const casing = new mapsLib.Polyline({
+        path,
+        strokeColor: '#FFFFFF',
+        strokeOpacity: 0.95,
+        strokeWeight: 9,
+        zIndex: 6,
+        map,
+      });
+      const core = new mapsLib.Polyline({
+        path,
+        strokeColor: '#059669',
+        strokeOpacity: preferredMode === 'WALKING' ? 0 : 0.98,
+        strokeWeight: 5,
+        zIndex: 7,
+        ...(preferredMode === 'WALKING'
+          ? {
+              icons: [
+                {
+                  icon: {
+                    path: 'M 0,-1 0,1',
+                    strokeOpacity: 1,
+                    strokeColor: '#059669',
+                    scale: 3.5,
+                  },
+                  offset: '0',
+                  repeat: '12px',
+                },
+              ],
+            }
+          : {}),
+        map,
+      });
+      accessPolylinesRef.current = [casing, core];
+      if (coreLib && isWalkNavActive) {
+        const pathBounds = new coreLib.LatLngBounds();
+        path.forEach((pt) => pathBounds.extend(pt));
+        map.fitBounds(pathBounds, { top: 64, right: 56, bottom: 64, left: 56 });
+      }
+    };
+
+    const drawStraightFallback = () => {
       if (cancelled) return;
       if (straightKm >= 0.02) {
-        const path = [
+        drawCasedPath([
           { lat: startPt.lat, lng: startPt.lng },
           { lat: targetStation.lat, lng: targetStation.lng },
-        ];
-        const casing = new mapsLib.Polyline({
-          path,
-          strokeColor: '#FFFFFF',
-          strokeOpacity: 0.9,
-          strokeWeight: 8,
-          zIndex: 6,
-          map,
-        });
-        const core = new mapsLib.Polyline({
-          path,
-          strokeColor: '#059669',
-          strokeOpacity: 0.95,
-          strokeWeight: 4.5,
-          zIndex: 7,
-          map,
-        });
-        accessPolylinesRef.current = [casing, core];
+        ]);
       }
       emitFallbackAccess();
     };
 
+    const runStreetFallback = () => {
+      fetchStreetFallbackForGoogle(
+        routeKey,
+        startPt,
+        targetStation,
+        preferredMode,
+        `${targetStation.name} Metro`
+      ).then((street) => {
+        if (cancelled) return;
+        if (!street || street.path.length < 2) {
+          drawStraightFallback();
+          return;
+        }
+        if (straightKm >= 0.02) {
+          drawCasedPath(street.path);
+        }
+        if (onLegMetrics) {
+          onLegMetrics({
+            access: {
+              distanceKm: street.distanceKm,
+              minutes: street.minutes,
+              mode: preferredMode,
+              viaRoad: street.viaRoad,
+              steps: street.steps,
+            },
+          });
+        }
+      });
+    };
+
+    const routeKey = `${preferredMode}:${startPt.lat.toFixed(4)},${startPt.lng.toFixed(4)}->${targetStation.lat.toFixed(4)},${targetStation.lng.toFixed(4)}`;
+    const cachedRoute = GOOGLE_ROUTE_CACHE.get(routeKey);
+
     const routeCtor = (routesLib as any)?.Route;
-    if (!routesLib || !routeCtor || typeof routeCtor.computeRoutes !== 'function') {
-      drawCasedFallback();
+    if (cachedRoute) {
+      if (straightKm >= 0.02 && cachedRoute.path.length >= 2) {
+        drawCasedPath(cachedRoute.path);
+      }
+      if (onLegMetrics) {
+        onLegMetrics({
+          access: {
+            distanceKm: cachedRoute.distanceKm,
+            minutes: cachedRoute.minutes,
+            mode: preferredMode,
+            viaRoad: cachedRoute.viaRoad,
+            steps: cachedRoute.steps,
+          },
+        });
+      }
+    } else if (
+      Date.now() < routesApiCooldownUntil ||
+      !routesLib ||
+      !routeCtor ||
+      typeof routeCtor.computeRoutes !== 'function'
+    ) {
+      runStreetFallback();
     } else {
       routeCtor
         .computeRoutes({
@@ -427,7 +588,7 @@ function RouteOverlays({
         .then(({ routes }: { routes: any[] }) => {
           if (cancelled) return;
           if (!routes || routes.length === 0 || typeof routes[0].createPolylines !== 'function') {
-            drawCasedFallback();
+            runStreetFallback();
             return;
           }
           const primary = routes[0];
@@ -493,22 +654,40 @@ function RouteOverlays({
               })
               .filter((s) => s.instruction.length > 0);
 
+            const finalSteps =
+              steps.length > 0
+                ? steps
+                : [
+                    {
+                      instruction: `Head toward ${targetStation.name} Metro Station`,
+                      distanceMeters: Math.round(primary.distanceMeters),
+                      durationMinutes: Math.max(1, Math.round(primary.durationMillis / 60000)),
+                      maneuverType: 'depart',
+                    },
+                  ];
+            const distKmVal = Number((primary.distanceMeters / 1000).toFixed(2));
+            const minsVal = Math.max(1, Math.round(primary.durationMillis / 60000));
+            const rawPath: Array<{ lat: number; lng: number }> = Array.isArray(primary.path)
+              ? primary.path.map((pt: any) => ({
+                  lat: typeof pt.lat === 'function' ? pt.lat() : Number(pt.lat),
+                  lng: typeof pt.lng === 'function' ? pt.lng() : Number(pt.lng),
+                }))
+              : [];
+            if (rawPath.length >= 2) {
+              GOOGLE_ROUTE_CACHE.set(routeKey, {
+                path: rawPath,
+                distanceKm: distKmVal,
+                minutes: minsVal,
+                steps: finalSteps,
+              });
+            }
+
             onLegMetrics({
               access: {
-                distanceKm: Number((primary.distanceMeters / 1000).toFixed(2)),
-                minutes: Math.max(1, Math.round(primary.durationMillis / 60000)),
+                distanceKm: distKmVal,
+                minutes: minsVal,
                 mode: preferredMode,
-                steps:
-                  steps.length > 0
-                    ? steps
-                    : [
-                        {
-                          instruction: `Head toward ${targetStation.name} Metro Station`,
-                          distanceMeters: Math.round(primary.distanceMeters),
-                          durationMinutes: Math.max(1, Math.round(primary.durationMillis / 60000)),
-                          maneuverType: 'depart',
-                        },
-                      ],
+                steps: finalSteps,
               },
             });
           }
@@ -518,11 +697,13 @@ function RouteOverlays({
           if (
             msg.includes('RESOURCE_EXHAUSTED') ||
             msg.includes('OVER_QUERY_LIMIT') ||
-            msg.includes('429')
+            msg.includes('PERMISSION_DENIED') ||
+            msg.includes('429') ||
+            msg.includes('403')
           ) {
-            onQuotaExceeded?.();
+            routesApiCooldownUntil = Date.now() + 5 * 60 * 1000;
           }
-          drawCasedFallback();
+          runStreetFallback();
         });
     }
 
@@ -534,14 +715,15 @@ function RouteOverlays({
   }, [
     map,
     mapsLib,
+    coreLib,
     routesLib,
     route,
     effectiveOriginStart,
     userCoords,
     idleNearestStation,
     accessModeOverride,
+    isWalkNavActive,
     onLegMetrics,
-    onQuotaExceeded,
   ]);
 
   // Last-mile route: Destination Metro Station -> Destination Landmark/Place
@@ -558,34 +740,96 @@ function RouteOverlays({
     const preferredMode: 'WALKING' | 'DRIVING' = straightKm > 1.2 ? 'DRIVING' : 'WALKING';
     let cancelled = false;
 
-    const drawCasedFallback = () => {
-      if (cancelled) return;
-      const path = [
-        { lat: dest.lat, lng: dest.lng },
-        { lat: landmark.lat, lng: landmark.lng },
-      ];
+    const drawCasedExitPath = (path: Array<{ lat: number; lng: number }>) => {
+      if (cancelled || path.length < 2) return;
+      walkPolylinesRef.current.forEach((p) => p.setMap(null));
       const casing = new mapsLib.Polyline({
         path,
         strokeColor: '#FFFFFF',
-        strokeOpacity: 0.9,
-        strokeWeight: 8,
+        strokeOpacity: 0.95,
+        strokeWeight: 9,
         zIndex: 6,
         map,
       });
       const core = new mapsLib.Polyline({
         path,
         strokeColor: '#E11D48',
-        strokeOpacity: 0.95,
-        strokeWeight: 4.5,
+        strokeOpacity: preferredMode === 'WALKING' ? 0 : 0.95,
+        strokeWeight: 5,
         zIndex: 7,
+        ...(preferredMode === 'WALKING'
+          ? {
+              icons: [
+                {
+                  icon: {
+                    path: 'M 0,-1 0,1',
+                    strokeOpacity: 1,
+                    strokeColor: '#E11D48',
+                    scale: 3.5,
+                  },
+                  offset: '0',
+                  repeat: '12px',
+                },
+              ],
+            }
+          : {}),
         map,
       });
       walkPolylinesRef.current = [casing, core];
     };
 
+    const drawStraightFallback = () => {
+      if (cancelled) return;
+      drawCasedExitPath([
+        { lat: dest.lat, lng: dest.lng },
+        { lat: landmark.lat, lng: landmark.lng },
+      ]);
+    };
+
+    const exitKey = `EXIT:${preferredMode}:${dest.lat.toFixed(4)},${dest.lng.toFixed(4)}->${landmark.lat.toFixed(4)},${landmark.lng.toFixed(4)}`;
+    const cachedExit = GOOGLE_ROUTE_CACHE.get(exitKey);
+
+    const runExitStreetFallback = () => {
+      fetchStreetFallbackForGoogle(exitKey, dest, landmark, preferredMode, landmark.name).then(
+        (street) => {
+          if (cancelled) return;
+          if (!street || street.path.length < 2) {
+            drawStraightFallback();
+            return;
+          }
+          drawCasedExitPath(street.path);
+          if (onLegMetrics) {
+            onLegMetrics({
+              exit: {
+                distanceKm: street.distanceKm,
+                minutes: street.minutes,
+                mode: preferredMode,
+              },
+            });
+          }
+        }
+      );
+    };
+
     const routeCtor = (routesLib as any)?.Route;
-    if (!routesLib || !routeCtor || typeof routeCtor.computeRoutes !== 'function') {
-      drawCasedFallback();
+    if (cachedExit) {
+      drawCasedExitPath(cachedExit.path);
+      if (onLegMetrics) {
+        onLegMetrics({
+          exit: {
+            distanceKm: cachedExit.distanceKm,
+            minutes: cachedExit.minutes,
+            mode: preferredMode,
+          },
+        });
+      }
+    } else if (
+      Date.now() < routesApiCooldownUntil ||
+      !routesLib ||
+      !routeCtor ||
+      typeof routeCtor.computeRoutes !== 'function'
+    ) {
+      runExitStreetFallback();
     } else {
       routeCtor
         .computeRoutes({
@@ -597,7 +841,7 @@ function RouteOverlays({
         .then(({ routes }: { routes: any[] }) => {
           if (cancelled) return;
           if (!routes || routes.length === 0 || typeof routes[0].createPolylines !== 'function') {
-            drawCasedFallback();
+            runExitStreetFallback();
             return;
           }
           const primaryRoute = routes[0];
@@ -647,14 +891,32 @@ function RouteOverlays({
 
           walkPolylinesRef.current = [...casingLines, ...coreLines];
 
-          if (onLegMetrics && primaryRoute.distanceMeters && primaryRoute.durationMillis) {
-            onLegMetrics({
-              exit: {
-                distanceKm: Number((primaryRoute.distanceMeters / 1000).toFixed(2)),
-                minutes: Math.max(1, Math.round(primaryRoute.durationMillis / 60000)),
-                mode: preferredMode,
-              },
-            });
+          if (primaryRoute.distanceMeters && primaryRoute.durationMillis) {
+            const distKmVal = Number((primaryRoute.distanceMeters / 1000).toFixed(2));
+            const minsVal = Math.max(1, Math.round(primaryRoute.durationMillis / 60000));
+            const rawPath: Array<{ lat: number; lng: number }> = Array.isArray(primaryRoute.path)
+              ? primaryRoute.path.map((pt: any) => ({
+                  lat: typeof pt.lat === 'function' ? pt.lat() : Number(pt.lat),
+                  lng: typeof pt.lng === 'function' ? pt.lng() : Number(pt.lng),
+                }))
+              : [];
+            if (rawPath.length >= 2) {
+              GOOGLE_ROUTE_CACHE.set(exitKey, {
+                path: rawPath,
+                distanceKm: distKmVal,
+                minutes: minsVal,
+                steps: [],
+              });
+            }
+            if (onLegMetrics) {
+              onLegMetrics({
+                exit: {
+                  distanceKm: distKmVal,
+                  minutes: minsVal,
+                  mode: preferredMode,
+                },
+              });
+            }
           }
         })
         .catch((err: any) => {
@@ -662,11 +924,13 @@ function RouteOverlays({
           if (
             msg.includes('RESOURCE_EXHAUSTED') ||
             msg.includes('OVER_QUERY_LIMIT') ||
-            msg.includes('429')
+            msg.includes('PERMISSION_DENIED') ||
+            msg.includes('429') ||
+            msg.includes('403')
           ) {
-            onQuotaExceeded?.();
+            routesApiCooldownUntil = Date.now() + 5 * 60 * 1000;
           }
-          drawCasedFallback();
+          runExitStreetFallback();
         });
     }
 
@@ -675,7 +939,7 @@ function RouteOverlays({
       walkPolylinesRef.current.forEach((p) => p.setMap(null));
       walkPolylinesRef.current = [];
     };
-  }, [map, mapsLib, routesLib, route, landmark, onLegMetrics, onQuotaExceeded]);
+  }, [map, mapsLib, routesLib, route, landmark, onLegMetrics]);
 
   return null;
 }
@@ -800,7 +1064,12 @@ export default function PuneMetroMap({
 
       {canUseGoogleMaps ? (
         <div className="relative z-0 isolate w-full h-full min-h-[340px] rounded-2xl overflow-hidden border border-slate-200 shadow-sm">
-          <APIProvider apiKey={MAPS_API_KEY} language="en" region="IN">
+          <APIProvider
+            apiKey={MAPS_API_KEY}
+            language="en"
+            region="IN"
+            onError={() => onQuotaExceeded?.()}
+          >
             <GoogleMap
               defaultCenter={mapCenter}
               defaultZoom={12.5}
@@ -825,7 +1094,6 @@ export default function PuneMetroMap({
                 focusAccessNonce={focusAccessNonce}
                 isWalkNavActive={isWalkNavActive}
                 onLegMetrics={handleMetrics}
-                onQuotaExceeded={onQuotaExceeded}
               />
 
               {/* Disambiguation Mode: Numbered Option Pins */}

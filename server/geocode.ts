@@ -375,9 +375,28 @@ function toCandidate(hit: RawPlaceHit, idx: number): DisambiguationCandidate {
   };
 }
 
+const GEOCODE_CACHE_TTL_MS = 15 * 60 * 1000;
+const GEOCODE_CACHE = new Map<string, { expiresAt: number; value: ResolveLocationResult }>();
+
 export async function resolvePuneLocation(query: string): Promise<ResolveLocationResult> {
   const cleaned = query.trim();
   const lower = cleaned.toLowerCase();
+
+  const cached = GEOCODE_CACHE.get(lower);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+
+  const saveCache = (result: ResolveLocationResult): ResolveLocationResult => {
+    if (GEOCODE_CACHE.size > 200) {
+      const oldestKey = GEOCODE_CACHE.keys().next().value;
+      if (oldestKey) GEOCODE_CACHE.delete(oldestKey);
+    }
+    if (result.status !== 'NOT_FOUND') {
+      GEOCODE_CACHE.set(lower, { expiresAt: Date.now() + GEOCODE_CACHE_TTL_MS, value: result });
+    }
+    return result;
+  };
 
   // 1. Direct match against official Pune Metro stations & aliases (e.g. "Ramwadi", "ram wadi", "District Court", "PMC")
   const directStation = getStationByNameOrId(cleaned);
@@ -521,13 +540,13 @@ export async function resolvePuneLocation(query: string): Promise<ResolveLocatio
   if (distinctHits.length >= 2) {
     const [top, second] = distinctHits;
     if (!isQueryQualifiedForTopHit(cleaned, top, second)) {
-      return {
+      return saveCache({
         status: 'AMBIGUOUS',
         query: cleaned,
         candidates: distinctHits.slice(0, 4).map(toCandidate),
         webSources,
         quotaExceeded,
-      };
+      });
     }
   }
 
@@ -536,7 +555,7 @@ export async function resolvePuneLocation(query: string): Promise<ResolveLocatio
     const nearest = findNearestStation(chosen.lat, chosen.lng);
     const dist = Number(nearest.distanceKm.toFixed(2));
     const { accessMode, minutesToStation } = estimateAccessToStation(dist);
-    return {
+    return saveCache({
       status: 'RESOLVED',
       quotaExceeded,
       match: {
@@ -553,7 +572,7 @@ export async function resolvePuneLocation(query: string): Promise<ResolveLocatio
         quotaExceeded,
         webSources: webSources.length > 0 ? webSources : undefined,
       },
-    };
+    });
   }
 
   return {

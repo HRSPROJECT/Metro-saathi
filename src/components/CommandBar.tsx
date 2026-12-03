@@ -224,9 +224,6 @@ export default function CommandBar({
       if (!ok || !data) {
         throw new Error(error || 'Command parsing failed.');
       }
-      if ('quotaExceeded' in data && data.quotaExceeded) {
-        onQuotaExceeded?.();
-      }
       if (data.action_type === 'UNKNOWN') {
         setUnknownBanner(
           data.hint ||

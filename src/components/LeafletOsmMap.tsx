@@ -12,7 +12,7 @@ import type {
   MapPoint,
   RouteLegMetrics,
 } from './PuneMetroMap';
-import { safeReadJson } from '../lib/http';
+import { safeFetchJson } from '../lib/http';
 
 interface LeafletOsmMapProps {
   selectedOriginId: string;
@@ -97,38 +97,7 @@ function makeStationDotElement(colorClass: string, isInterchange: boolean): HTML
   return dot;
 }
 
-interface OsrmStepRaw {
-  distance?: number;
-  duration?: number;
-  name?: string;
-  maneuver?: {
-    type?: string;
-    modifier?: string;
-    location?: [number, number];
-  };
-}
-
-function formatOsrmInstruction(step: OsrmStepRaw, destName: string): string {
-  const mType = step.maneuver?.type || 'continue';
-  const mod = step.maneuver?.modifier ? step.maneuver.modifier.replace(/_/g, ' ') : '';
-  const road = step.name && step.name.trim() ? ` on ${step.name.trim()}` : '';
-
-  if (mType === 'depart') return `Head ${mod || 'forward'}${road}`;
-  if (mType === 'arrive') return `Arrive at ${destName}`;
-  if (mType === 'turn') return `Turn ${mod || 'ahead'}${road}`;
-  if (mType === 'new name') return `Continue${road}`;
-  if (mType === 'fork') return `Keep ${mod || 'straight'}${road}`;
-  if (mType === 'roundabout' || mType === 'rotary') return `Take roundabout${road}`;
-  if (mType === 'end of road') return `At end of road, turn ${mod || 'ahead'}${road}`;
-  return `Continue ${mod}${road}`.trim();
-}
-
-async function fetchOsrmLeg(
-  from: { lat: number; lng: number },
-  to: { lat: number; lng: number },
-  mode: 'WALKING' | 'DRIVING',
-  destLabel = 'Metro Station'
-): Promise<{
+interface StreetLegResult {
   coords: [number, number][];
   distanceKm: number;
   minutes: number;
@@ -141,62 +110,53 @@ async function fetchOsrmLeg(
     modifier?: string;
     roadName?: string;
   }>;
-} | null> {
-  const profile = mode === 'WALKING' ? 'foot' : 'driving';
-  const url = `https://router.project-osrm.org/route/v1/${profile}/${from.lng},${from.lat};${to.lng},${to.lat}?overview=full&geometries=geojson&steps=true`;
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(4500) });
-    if (!res.ok) return null;
-    const data = await safeReadJson<{
-      routes?: Array<{
-        distance?: number;
-        duration?: number;
-        geometry?: { coordinates?: Array<[number, number]> };
-        legs?: Array<{ steps?: OsrmStepRaw[] }>;
-      }>;
-    }>(res);
-    const r = data?.routes?.[0];
-    const rawCoords = r?.geometry?.coordinates;
-    if (!rawCoords || rawCoords.length < 2) return null;
+}
 
-    const rawSteps = r?.legs?.[0]?.steps || [];
-    const parsedSteps = rawSteps.map((s) => {
-      const distMeters = Math.max(0, Math.round(s.distance ?? 0));
-      const durMins = Math.max(
-        1,
-        Math.round(mode === 'WALKING' ? (distMeters / 1000) * 12 : (s.duration ?? 60) / 60)
-      );
-      return {
-        instruction: formatOsrmInstruction(s, destLabel),
-        distanceMeters: distMeters,
-        durationMinutes: durMins,
-        maneuverType: s.maneuver?.type || 'continue',
-        modifier: s.maneuver?.modifier,
-        roadName: s.name?.trim() || undefined,
-      };
-    });
+const CLIENT_STREET_CACHE = new Map<string, StreetLegResult>();
+const IN_FLIGHT_STREET = new Map<string, Promise<StreetLegResult | null>>();
 
-    const primaryRoad = parsedSteps.find((s) => s.roadName && s.roadName.length > 1)?.roadName;
+async function fetchStreetLeg(
+  from: { lat: number; lng: number },
+  to: { lat: number; lng: number },
+  mode: 'WALKING' | 'DRIVING',
+  destLabel = 'Metro Station'
+): Promise<StreetLegResult | null> {
+  const key = `${mode}:${from.lat.toFixed(4)},${from.lng.toFixed(4)}->${to.lat.toFixed(4)},${to.lng.toFixed(4)}`;
+  const cached = CLIENT_STREET_CACHE.get(key);
+  if (cached) return cached;
 
-    return {
-      coords: rawCoords.map(([lng, lat]) => [lat, lng]),
-      distanceKm: Number(
-        ((r?.distance ?? 0) / 1000 || haversineKm(from.lat, from.lng, to.lat, to.lng)).toFixed(2)
-      ),
-      minutes: Math.max(
-        1,
-        Math.round(
-          mode === 'WALKING'
-            ? ((r?.distance ?? 0) / 1000) * 12
-            : (r?.duration ?? 240) / 60
-        )
-      ),
-      viaRoad: primaryRoad,
-      steps: parsedSteps,
-    };
-  } catch {
-    return null;
-  }
+  const existing = IN_FLIGHT_STREET.get(key);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const params = new URLSearchParams({
+        fromLat: from.lat.toFixed(5),
+        fromLng: from.lng.toFixed(5),
+        toLat: to.lat.toFixed(5),
+        toLng: to.lng.toFixed(5),
+        mode,
+        destLabel,
+      });
+      const { ok, data } = await safeFetchJson<StreetLegResult>(`/api/street-route?${params.toString()}`);
+      if (!ok || !data || !Array.isArray(data.coords) || data.coords.length < 2) {
+        return null;
+      }
+      if (CLIENT_STREET_CACHE.size > 200) {
+        const firstKey = CLIENT_STREET_CACHE.keys().next().value;
+        if (firstKey) CLIENT_STREET_CACHE.delete(firstKey);
+      }
+      CLIENT_STREET_CACHE.set(key, data);
+      return data;
+    } catch {
+      return null;
+    } finally {
+      IN_FLIGHT_STREET.delete(key);
+    }
+  })();
+
+  IN_FLIGHT_STREET.set(key, task);
+  return task;
 }
 
 export default function LeafletOsmMap({
@@ -248,10 +208,22 @@ export default function LeafletOsmMap({
       zoomControl: true,
     });
 
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    const osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; OpenStreetMap contributors',
       maxZoom: 19,
-    }).addTo(map);
+    });
+    let switchedToBackup = false;
+    let errorCount = 0;
+    osmLayer.on('tileerror', () => {
+      errorCount += 1;
+      if (!switchedToBackup && errorCount >= 3) {
+        switchedToBackup = true;
+        osmLayer.setUrl(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}'
+        );
+      }
+    });
+    osmLayer.addTo(map);
 
     trackLayerRef.current = L.layerGroup().addTo(map);
     accessLayerRef.current = L.layerGroup().addTo(map);
@@ -588,7 +560,7 @@ export default function LeafletOsmMap({
       ]);
     }
 
-    fetchOsrmLeg(startPt, targetStation, preferredMode, `${targetStation.name} Metro`).then(
+    fetchStreetLeg(startPt, targetStation, preferredMode, `${targetStation.name} Metro`).then(
       (osrm) => {
         if (cancelled) return;
         if (!osrm) {
@@ -687,7 +659,7 @@ export default function LeafletOsmMap({
       [landmark.lat, landmark.lng],
     ]);
 
-    fetchOsrmLeg(dest, landmark, preferredMode).then((osrm) => {
+    fetchStreetLeg(dest, landmark, preferredMode).then((osrm) => {
       if (cancelled || !osrm) return;
       drawCased(osrm.coords);
       if (onLegMetrics) {
