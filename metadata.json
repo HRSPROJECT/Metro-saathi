@@ -1,0 +1,6 @@
+{
+  "name": "MetroFlow Pune",
+  "description": "Deterministic voice-triggered smart transit ticketing and AI Lost-and-Found platform for Pune Metro.",
+  "requestFramePermissions": ["microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
