@@ -611,10 +611,10 @@ async function startServer() {
         transcript: intent.transcript,
         language_detected: intent.language_detected,
       });
-    } catch (err: any) {
-      const msg = err?.message || 'Unable to process command.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 500;
-      res.status(status).json({ error: msg });
+    } catch {
+      res.status(500).json({
+        error: 'Unable to process voice command right now. Please type your destination below.',
+      });
     }
   });
 
@@ -743,8 +743,8 @@ async function startServer() {
         webSources,
         quotaExceeded,
       });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Failed to compute metro route.' });
+    } catch {
+      res.status(500).json({ error: 'Unable to find that route right now. Please try another Pune location.' });
     }
   });
 
@@ -974,8 +974,8 @@ async function startServer() {
       });
 
       res.json({ extracted });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Failed to analyze item photo.' });
+    } catch {
+      res.status(500).json({ error: 'Unable to analyze item photograph right now.' });
     }
   });
 

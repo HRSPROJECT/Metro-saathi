@@ -140,7 +140,7 @@ export interface TranslationBundle {
 export const TRANSLATIONS: Record<AppLang, TranslationBundle> = {
   en: {
     nav: {
-      brand: 'MetroFlow Pune',
+      brand: 'Metro Saathi',
       bookRoute: 'Book & Route',
       lostFound: 'Lost & Found',
       staffPortal: 'Staff Portal',
@@ -151,7 +151,7 @@ export const TRANSLATIONS: Record<AppLang, TranslationBundle> = {
       adminShort: 'Admin',
     },
     auth: {
-      signInTitle: 'Sign In to MetroFlow',
+      signInTitle: 'Sign In to Metro Saathi',
       signInSub: 'One login for Commuters (email), Station Staff, or Admin (username)',
       createTitle: 'Create Commuter Account',
       createSub: 'Register with your email & password for Pune Metro',
@@ -287,7 +287,7 @@ export const TRANSLATIONS: Record<AppLang, TranslationBundle> = {
   },
   mr: {
     nav: {
-      brand: 'मेट्रोफ्लो पुणे',
+      brand: 'मेट्रो साथी',
       bookRoute: 'तिकीट व मार्ग',
       lostFound: 'हरवलेले व सापडलेले',
       staffPortal: 'स्टाफ पोर्टल',
@@ -298,7 +298,7 @@ export const TRANSLATIONS: Record<AppLang, TranslationBundle> = {
       adminShort: 'अॅडमिन',
     },
     auth: {
-      signInTitle: 'मेट्रोफ्लो मध्ये साइन इन करा',
+      signInTitle: 'मेट्रो साथी मध्ये साइन इन करा',
       signInSub: 'प्रवासी (ईमेल), स्टेशन स्टाफ किंवा अॅडमिन (यूझरनेम) साठी एकच लॉगिन',
       createTitle: 'नवीन प्रवासी खाते तयार करा',
       createSub: 'पुणे मेट्रोसाठी ईमेल आणि पासवर्ड वापरून नोंदणी करा',
@@ -434,7 +434,7 @@ export const TRANSLATIONS: Record<AppLang, TranslationBundle> = {
   },
   hi: {
     nav: {
-      brand: 'मेट्रोफ़्लो पुणे',
+      brand: 'मेट्रो साथी',
       bookRoute: 'टिकट और मार्ग',
       lostFound: 'खोया-पाया',
       staffPortal: 'स्टाफ़ पोर्टल',
@@ -445,7 +445,7 @@ export const TRANSLATIONS: Record<AppLang, TranslationBundle> = {
       adminShort: 'एडमिन',
     },
     auth: {
-      signInTitle: 'मेट्रोफ़्लो में साइन इन करें',
+      signInTitle: 'मेट्रो साथी में साइन इन करें',
       signInSub: 'यात्री (ईमेल), स्टेशन स्टाफ़ या एडमिन (यूज़रनेम) के लिए एक ही लॉगिन',
       createTitle: 'नया यात्री खाता बनाएँ',
       createSub: 'पुणे मेट्रो के लिए ईमेल और पासवर्ड से पंजीकरण करें',

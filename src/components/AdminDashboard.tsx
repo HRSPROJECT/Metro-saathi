@@ -342,7 +342,7 @@ export default function AdminDashboard({
             <p className="text-xs font-medium text-violet-700">Single-Admin Access Control</p>
             <h2 className="text-xl font-bold text-slate-900">Initialize System Admin</h2>
             <p className="text-xs text-slate-500 mt-1">
-              Configure the single administrator account for MetroFlow Pune. Registration locks permanently once claimed.
+              Configure the single administrator account for Metro Saathi. Registration locks permanently once claimed.
             </p>
           </div>
         </div>

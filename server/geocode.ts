@@ -251,7 +251,7 @@ async function searchNominatimPune(
       method: 'GET',
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'MetroFlow-Pune/1.0',
+        'User-Agent': 'MetroSaathi-Pune/1.0',
       },
       signal: AbortSignal.timeout(5000),
     });

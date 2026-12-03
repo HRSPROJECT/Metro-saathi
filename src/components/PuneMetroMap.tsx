@@ -799,7 +799,7 @@ export default function PuneMetroMap({
       )}
 
       {canUseGoogleMaps ? (
-        <div className="relative z-0 isolate w-full h-full min-h-[340px] rounded-xl overflow-hidden border border-slate-200">
+        <div className="relative z-0 isolate w-full h-full min-h-[340px] rounded-2xl overflow-hidden border border-slate-200 shadow-sm">
           <APIProvider apiKey={MAPS_API_KEY} language="en" region="IN">
             <GoogleMap
               defaultCenter={mapCenter}

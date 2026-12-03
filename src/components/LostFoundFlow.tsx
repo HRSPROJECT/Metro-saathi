@@ -271,10 +271,12 @@ export default function LostFoundFlow({
   // STATE A — EASY BROWSE & STATION LOCATION DIRECTORY
   return (
     <section className="max-w-4xl mx-auto space-y-5">
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-7 shadow-sm space-y-5">
+      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-7 shadow-sm space-y-5">
         <div>
-          <p className="text-xs font-medium text-cyan-700">{t.badge}</p>
-          <h2 className="text-xl sm:text-2xl font-bold text-slate-900 mt-1">{t.title}</h2>
+          <p className="text-xs font-semibold text-cyan-700">{t.badge}</p>
+          <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 mt-1">
+            {t.title}
+          </h2>
           <p className="text-sm text-slate-600 mt-1">{t.subtitle}</p>
         </div>
 

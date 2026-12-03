@@ -34,7 +34,7 @@ export async function parseOneShotCommand(input: {
 }): Promise<ParsedCommandIntent> {
   const ai = getClient();
 
-  const systemInstruction = `You are a deterministic stateless intent & entity parser for MetroFlow Pune (Pune Metro transit & Lost-and-Found).
+  const systemInstruction = `You are a deterministic stateless intent & entity parser for Metro Saathi (Pune Metro transit & Lost-and-Found).
 The user speaks or types ONE short command in English, Hindi, or Marathi (including Romanized Marathi/Hindi like "Mala Shaniwar Peth la jaycha ahe", "2 tickets to FC Road", "Majhi blue bag haravli", "Lost black wallet").
 Classify strictly into:
 - "TRIP_PLAN": User wants to travel, go somewhere, check fare/route, or book metro tickets in Pune.

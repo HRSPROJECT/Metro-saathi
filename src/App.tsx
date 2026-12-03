@@ -221,27 +221,11 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       {/* Unified Sticky Top Stack */}
       <div className="sticky top-0 z-30">
-        {quotaExceeded && (
-          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2 text-xs md:text-sm text-center shadow-sm">
-            <span>
-              Google Maps Platform quota reached — using OpenStreetMap seamlessly. If you are the app owner, visit{' '}
-              <a
-                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline font-semibold text-amber-950 hover:text-amber-800"
-              >
-                maps developer site
-              </a>{' '}
-              for instructions to update your account.
-            </span>
-          </div>
-        )}
-
-        {/* 3-Zone Top Bar Contract (Deep Slate #0F172A) */}
-        <header className="bg-slate-900 text-white border-b border-slate-800">
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-            {/* Zone 1: Single-line Wordmark */}
+        {/* Pune Metro Purple-to-Aqua Line Signature Rail + Top Navigation */}
+        <div className="h-0.5 w-full bg-gradient-to-r from-violet-500 via-indigo-400 to-cyan-400" />
+        <header className="bg-slate-950/95 backdrop-blur-md text-white border-b border-slate-800/80">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
+            {/* Zone 1: Single-line Metro Saathi Wordmark */}
             <a
               href="#top"
               onClick={(e) => {
@@ -249,13 +233,37 @@ export default function App() {
                 setActiveTab('TRIP');
                 setTripState('IDLE');
               }}
-              className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2.5 font-display text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 group"
             >
-              {t.brand}
+              <svg
+                width="26"
+                height="26"
+                viewBox="0 0 28 28"
+                fill="none"
+                aria-hidden="true"
+                className="shrink-0 transition-transform duration-200 group-hover:scale-105"
+              >
+                <rect width="28" height="28" rx="8" fill="url(#ms_grad)" />
+                <path
+                  d="M7.5 19.5V9.5L14 15L20.5 9.5V19.5"
+                  stroke="white"
+                  strokeWidth="2.3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <circle cx="14" cy="20" r="1.7" fill="#67E8F9" />
+                <defs>
+                  <linearGradient id="ms_grad" x1="0" y1="0" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+                    <stop stopColor="#7C3AED" />
+                    <stop offset="1" stopColor="#0891B2" />
+                  </linearGradient>
+                </defs>
+              </svg>
+              <span>{t.brand}</span>
             </a>
 
-            {/* Zone 2: Concise Single-Line Portal & Feature Navigation */}
-            <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+            {/* Zone 2: Concise Single-Line Navigation */}
+            <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
               <button
                 type="button"
                 onClick={() => setActiveTab('TRIP')}
@@ -334,8 +342,8 @@ export default function App() {
               </div>
 
               {activeAccountLabel ? (
-                <div className="flex items-center gap-1.5">
-                  <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 whitespace-nowrap max-w-[170px] truncate">
+                <div className="flex items-center gap-2">
+                  <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700/80 text-xs font-medium text-slate-200 whitespace-nowrap max-w-[180px] truncate">
                     <UserCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     <span className="truncate">{activeAccountLabel}</span>
                   </span>
@@ -343,7 +351,7 @@ export default function App() {
                     type="button"
                     onClick={handleGlobalSignOut}
                     title={t.signOut}
-                    className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 whitespace-nowrap transition-colors"
+                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 whitespace-nowrap transition-colors"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     <span className="hidden sm:inline">{t.signOut}</span>
@@ -353,9 +361,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setAuthModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0 transition-colors"
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors shadow-sm"
                 >
-                  <UserCheck className="w-3.5 h-3.5 text-cyan-400" />
+                  <UserCheck className="w-3.5 h-3.5 text-violet-100" />
                   {t.signIn}
                 </button>
               )}

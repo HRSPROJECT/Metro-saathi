@@ -467,8 +467,8 @@ export default function CommandBar({
           </form>
         )}
 
-        <div className="flex flex-col items-center gap-1">
-          <div className="flex items-center gap-2 bg-slate-900/95 backdrop-blur-md text-white p-1.5 rounded-2xl shadow-2xl border border-slate-700/80 ring-4 ring-slate-900/10">
+        <div className="flex flex-col items-center gap-1.5">
+          <div className="flex items-center gap-1.5 bg-slate-950/95 backdrop-blur-md text-white p-1.5 rounded-2xl shadow-2xl border border-slate-800 ring-1 ring-white/10">
             <button
               type="button"
               onPointerDown={handleMicPointerDown}
@@ -479,10 +479,10 @@ export default function CommandBar({
                 }
               }}
               disabled={isBusy}
-              className={`min-h-[48px] px-5 rounded-xl font-semibold text-sm flex items-center gap-2.5 transition-all select-none touch-none whitespace-nowrap ${
+              className={`min-h-[46px] px-5 rounded-xl font-semibold text-sm flex items-center gap-2.5 transition-all select-none touch-none whitespace-nowrap ${
                 micState === 'RECORDING'
                   ? 'bg-rose-600 hover:bg-rose-500 text-white ring-4 ring-rose-400/35'
-                  : 'bg-violet-600 hover:bg-violet-500 text-white'
+                  : 'bg-violet-600 hover:bg-violet-500 text-white shadow-sm'
               } disabled:opacity-70`}
             >
               {micState === 'PROCESSING' || micState === 'REQUESTING' ? (
@@ -509,7 +509,7 @@ export default function CommandBar({
                 onClick={cancelRecording}
                 title="Cancel recording"
                 aria-label="Cancel voice recording"
-                className="min-h-[48px] min-w-[48px] rounded-xl flex items-center justify-center bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
+                className="min-h-[46px] min-w-[46px] rounded-xl flex items-center justify-center bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -519,10 +519,10 @@ export default function CommandBar({
                 onClick={() => setShowTextBar((prev) => !prev)}
                 title="Type command instead"
                 aria-label="Toggle text command input"
-                className={`min-h-[48px] min-w-[48px] rounded-xl flex items-center justify-center transition-colors ${
+                className={`min-h-[46px] min-w-[46px] rounded-xl flex items-center justify-center transition-colors ${
                   showTextBar
-                    ? 'bg-slate-700 text-cyan-300'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                    ? 'bg-slate-800 text-cyan-300 ring-1 ring-cyan-500/40'
+                    : 'bg-slate-900 hover:bg-slate-800 text-slate-300'
                 }`}
               >
                 <Keyboard className="w-4 h-4" />
@@ -530,7 +530,7 @@ export default function CommandBar({
             )}
           </div>
           {micState === 'IDLE' && !showTextBar && (
-            <span className="text-[11px] font-medium text-slate-700 bg-white/90 backdrop-blur-sm px-2.5 py-0.5 rounded-md border border-slate-200/80 shadow-sm">
+            <span className="text-[11px] font-medium text-slate-600 bg-white/95 backdrop-blur-sm px-2.5 py-0.5 rounded-md border border-slate-200/90 shadow-sm">
               {t.helperBadge}
             </span>
           )}

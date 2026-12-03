@@ -138,17 +138,43 @@ export default function AuthModal({ isOpen, lang, onClose, onAuthenticated }: Au
   };
 
   return (
-    <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-5">
+    <div className="fixed inset-0 z-[100] bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-2xl space-y-5">
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">
-              {mode === 'signin' ? t.signInTitle : t.createTitle}
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5">
-              <UserCheck className="w-3.5 h-3.5 text-violet-600 shrink-0" />
-              <span>{mode === 'signin' ? t.signInSub : t.createSub}</span>
-            </p>
+          <div className="flex items-start gap-3">
+            <svg
+              width="34"
+              height="34"
+              viewBox="0 0 28 28"
+              fill="none"
+              aria-hidden="true"
+              className="shrink-0 mt-0.5"
+            >
+              <rect width="28" height="28" rx="8" fill="url(#ms_auth_grad)" />
+              <path
+                d="M7.5 19.5V9.5L14 15L20.5 9.5V19.5"
+                stroke="white"
+                strokeWidth="2.3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <circle cx="14" cy="20" r="1.7" fill="#67E8F9" />
+              <defs>
+                <linearGradient id="ms_auth_grad" x1="0" y1="0" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+                  <stop stopColor="#7C3AED" />
+                  <stop offset="1" stopColor="#0891B2" />
+                </linearGradient>
+              </defs>
+            </svg>
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                {mode === 'signin' ? t.signInTitle : t.createTitle}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5">
+                <UserCheck className="w-3.5 h-3.5 text-violet-600 shrink-0" />
+                <span>{mode === 'signin' ? t.signInSub : t.createSub}</span>
+              </p>
+            </div>
           </div>
           <button
             type="button"
