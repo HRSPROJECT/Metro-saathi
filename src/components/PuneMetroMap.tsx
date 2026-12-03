@@ -6,13 +6,14 @@ import {
   useMap,
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
-import { Crosshair, Layers, LocateFixed, Loader2, MapPin } from 'lucide-react';
+import { Crosshair, LocateFixed, Loader2 } from 'lucide-react';
 import {
   PUNE_METRO_STATIONS,
   haversineKm,
   type ComputedRoute,
   type MetroStation,
 } from '../data/puneMetro';
+import LeafletOsmMap from './LeafletOsmMap';
 
 export interface MapPoint {
   name: string;
@@ -35,10 +36,21 @@ export interface MapDisambiguationCandidate {
   minutesToStation: number;
 }
 
+export interface RouteAccessStep {
+  instruction: string;
+  distanceMeters: number;
+  durationMinutes: number;
+  maneuverType: string;
+  modifier?: string;
+  roadName?: string;
+}
+
 export interface LegMetric {
   distanceKm: number;
   minutes: number;
   mode: 'WALKING' | 'DRIVING';
+  viaRoad?: string;
+  steps?: RouteAccessStep[];
 }
 
 export interface RouteLegMetrics {
@@ -61,6 +73,9 @@ interface PuneMetroMapProps {
   onLegMetrics?: (metrics: RouteLegMetrics) => void;
   quotaExceeded?: boolean;
   onQuotaExceeded?: () => void;
+  accessModeOverride?: 'WALKING' | 'DRIVING' | null;
+  focusAccessNonce?: number;
+  isWalkNavActive?: boolean;
 }
 
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
@@ -85,6 +100,9 @@ function RouteOverlays({
   userCoords,
   disambiguationCandidates,
   recenterNonce,
+  accessModeOverride,
+  focusAccessNonce,
+  isWalkNavActive,
   onLegMetrics,
   onQuotaExceeded,
 }: {
@@ -95,6 +113,9 @@ function RouteOverlays({
   userCoords?: { lat: number; lng: number } | null;
   disambiguationCandidates?: MapDisambiguationCandidate[];
   recenterNonce: number;
+  accessModeOverride?: 'WALKING' | 'DRIVING' | null;
+  focusAccessNonce?: number;
+  isWalkNavActive?: boolean;
   onLegMetrics?: (metrics: RouteLegMetrics) => void;
   onQuotaExceeded?: () => void;
 }) {
@@ -105,6 +126,7 @@ function RouteOverlays({
   const metroPolylinesRef = useRef<PolylineHandle[]>([]);
   const accessPolylinesRef = useRef<PolylineHandle[]>([]);
   const walkPolylinesRef = useRef<PolylineHandle[]>([]);
+  const lastRecenterNonceRef = useRef<number>(recenterNonce);
 
   const effectiveOriginStart = useMemo(() => {
     if (originLandmark) return originLandmark;
@@ -233,7 +255,11 @@ function RouteOverlays({
       if (landmark) {
         bounds.extend({ lat: landmark.lat, lng: landmark.lng });
       }
-      map.fitBounds(bounds, { top: 72, right: 56, bottom: 72, left: 56 });
+      const explicitFit = lastRecenterNonceRef.current !== recenterNonce;
+      lastRecenterNonceRef.current = recenterNonce;
+      if (!isWalkNavActive || explicitFit) {
+        map.fitBounds(bounds, { top: 72, right: 56, bottom: 72, left: 56 });
+      }
     } else {
       // Idle overview: render both Pune Metro lines + user GPS bounds if present
       const purple = PUNE_METRO_STATIONS.filter((s) => s.lines.includes('PURPLE')).sort(
@@ -263,7 +289,13 @@ function RouteOverlays({
       if (userCoords) {
         bounds.extend({ lat: userCoords.lat, lng: userCoords.lng });
         bounds.extend({ lat: idleNearestStation.lat, lng: idleNearestStation.lng });
-        map.fitBounds(bounds, { top: 80, right: 80, bottom: 80, left: 80 });
+        const explicitFit = lastRecenterNonceRef.current !== recenterNonce;
+        lastRecenterNonceRef.current = recenterNonce;
+        if (!isWalkNavActive || explicitFit) {
+          map.fitBounds(bounds, { top: 80, right: 80, bottom: 80, left: 80 });
+        }
+      } else {
+        lastRecenterNonceRef.current = recenterNonce;
       }
     }
 
@@ -282,7 +314,24 @@ function RouteOverlays({
     idleNearestStation,
     disambiguationCandidates,
     recenterNonce,
+    isWalkNavActive,
   ]);
+
+  // Auto-zoom tightly to walking/access leg when Walk mode is active or focused
+  useEffect(() => {
+    if (!map || !coreLib || (!focusAccessNonce && !isWalkNavActive)) return;
+    const targetStation = route ? route.origin : idleNearestStation;
+    const startPt = route
+      ? effectiveOriginStart
+      : userCoords
+        ? { name: 'Your Current Location', lat: userCoords.lat, lng: userCoords.lng }
+        : null;
+    if (!targetStation || !startPt) return;
+    const walkBounds = new coreLib.LatLngBounds();
+    walkBounds.extend({ lat: startPt.lat, lng: startPt.lng });
+    walkBounds.extend({ lat: targetStation.lat, lng: targetStation.lng });
+    map.fitBounds(walkBounds, { top: 64, right: 56, bottom: 64, left: 56 });
+  }, [map, coreLib, focusAccessNonce, isWalkNavActive, route, effectiveOriginStart, userCoords, idleNearestStation]);
 
   // First-mile route: Your Current Location / Origin Landmark -> Boarding Metro Station
   // Works BOTH in active PREVIEW and in IDLE when live GPS is detected!
@@ -302,34 +351,66 @@ function RouteOverlays({
     if (!targetStation || !startPt) return;
 
     const straightKm = haversineKm(startPt.lat, startPt.lng, targetStation.lat, targetStation.lng);
-    if (straightKm < 0.03) return;
-
-    const preferredMode: 'WALKING' | 'DRIVING' = straightKm > 1.2 ? 'DRIVING' : 'WALKING';
+    const preferredMode: 'WALKING' | 'DRIVING' =
+      accessModeOverride ?? (straightKm > 1.2 ? 'DRIVING' : 'WALKING');
     let cancelled = false;
+
+    const emitFallbackAccess = () => {
+      if (cancelled || !onLegMetrics) return;
+      const distKm = Number(straightKm.toFixed(2));
+      const mins = Math.max(
+        1,
+        Math.round(preferredMode === 'WALKING' ? distKm * 12 : distKm * 3 + 2)
+      );
+      onLegMetrics({
+        access: {
+          distanceKm: distKm,
+          minutes: mins,
+          mode: preferredMode,
+          steps: [
+            {
+              instruction: `Head toward ${targetStation.name} Metro Station`,
+              distanceMeters: Math.round(distKm * 1000),
+              durationMinutes: mins,
+              maneuverType: 'depart',
+            },
+            {
+              instruction: `Arrive at ${targetStation.name} Metro Station`,
+              distanceMeters: 0,
+              durationMinutes: 0,
+              maneuverType: 'arrive',
+            },
+          ],
+        },
+      });
+    };
 
     const drawCasedFallback = () => {
       if (cancelled) return;
-      const path = [
-        { lat: startPt.lat, lng: startPt.lng },
-        { lat: targetStation.lat, lng: targetStation.lng },
-      ];
-      const casing = new mapsLib.Polyline({
-        path,
-        strokeColor: '#FFFFFF',
-        strokeOpacity: 0.9,
-        strokeWeight: 8,
-        zIndex: 6,
-        map,
-      });
-      const core = new mapsLib.Polyline({
-        path,
-        strokeColor: '#059669',
-        strokeOpacity: 0.95,
-        strokeWeight: 4.5,
-        zIndex: 7,
-        map,
-      });
-      accessPolylinesRef.current = [casing, core];
+      if (straightKm >= 0.02) {
+        const path = [
+          { lat: startPt.lat, lng: startPt.lng },
+          { lat: targetStation.lat, lng: targetStation.lng },
+        ];
+        const casing = new mapsLib.Polyline({
+          path,
+          strokeColor: '#FFFFFF',
+          strokeOpacity: 0.9,
+          strokeWeight: 8,
+          zIndex: 6,
+          map,
+        });
+        const core = new mapsLib.Polyline({
+          path,
+          strokeColor: '#059669',
+          strokeOpacity: 0.95,
+          strokeWeight: 4.5,
+          zIndex: 7,
+          map,
+        });
+        accessPolylinesRef.current = [casing, core];
+      }
+      emitFallbackAccess();
     };
 
     const routeCtor = (routesLib as any)?.Route;
@@ -341,7 +422,7 @@ function RouteOverlays({
           origin: { lat: startPt.lat, lng: startPt.lng },
           destination: { lat: targetStation.lat, lng: targetStation.lng },
           travelMode: preferredMode,
-          fields: ['path', 'distanceMeters', 'durationMillis', 'viewport'],
+          fields: ['path', 'distanceMeters', 'durationMillis', 'viewport', 'legs'],
         })
         .then(({ routes }: { routes: any[] }) => {
           if (cancelled) return;
@@ -396,12 +477,38 @@ function RouteOverlays({
 
           accessPolylinesRef.current = [...casingLines, ...coreLines];
 
-          if (route && onLegMetrics && primary.distanceMeters && primary.durationMillis) {
+          if (onLegMetrics && primary.distanceMeters && primary.durationMillis) {
+            const rawSteps: any[] = primary.legs?.[0]?.steps || [];
+            const steps: RouteAccessStep[] = rawSteps
+              .map((s) => {
+                const instr = s?.navigationInstruction?.instructions || '';
+                const dMeters = Math.round(s?.distanceMeters || 0);
+                const dMins = Math.max(1, Math.round((s?.staticDurationMillis || 60000) / 60000));
+                return {
+                  instruction: String(instr || `Continue toward ${targetStation.name} Metro`),
+                  distanceMeters: dMeters,
+                  durationMinutes: dMins,
+                  maneuverType: String(s?.navigationInstruction?.maneuver || 'continue').toLowerCase(),
+                };
+              })
+              .filter((s) => s.instruction.length > 0);
+
             onLegMetrics({
               access: {
                 distanceKm: Number((primary.distanceMeters / 1000).toFixed(2)),
                 minutes: Math.max(1, Math.round(primary.durationMillis / 60000)),
                 mode: preferredMode,
+                steps:
+                  steps.length > 0
+                    ? steps
+                    : [
+                        {
+                          instruction: `Head toward ${targetStation.name} Metro Station`,
+                          distanceMeters: Math.round(primary.distanceMeters),
+                          durationMinutes: Math.max(1, Math.round(primary.durationMillis / 60000)),
+                          maneuverType: 'depart',
+                        },
+                      ],
               },
             });
           }
@@ -432,6 +539,7 @@ function RouteOverlays({
     effectiveOriginStart,
     userCoords,
     idleNearestStation,
+    accessModeOverride,
     onLegMetrics,
     onQuotaExceeded,
   ]);
@@ -572,256 +680,6 @@ function RouteOverlays({
   return null;
 }
 
-function InteractiveSvgSchematic({
-  selectedOriginId,
-  activeRoute,
-  originLandmark,
-  landmark,
-  userCoords,
-  onSelectStation,
-}: Omit<
-  PuneMetroMapProps,
-  'quotaExceeded' | 'onQuotaExceeded' | 'onLocateMe' | 'isLocating' | 'onLegMetrics'
->) {
-  const [hoveredStation, setHoveredStation] = useState<MetroStation | null>(null);
-  const startPoint =
-    originLandmark ||
-    (userCoords
-      ? { name: 'Your Current Location', lat: userCoords.lat, lng: userCoords.lng }
-      : null);
-
-  const purpleStations = useMemo(
-    () =>
-      PUNE_METRO_STATIONS.filter((s) => s.lines.includes('PURPLE')).sort(
-        (a, b) => (a.orderPurple ?? 0) - (b.orderPurple ?? 0)
-      ),
-    []
-  );
-
-  const aquaStations = useMemo(
-    () =>
-      PUNE_METRO_STATIONS.filter((s) => s.lines.includes('AQUA')).sort(
-        (a, b) => (a.orderAqua ?? 0) - (b.orderAqua ?? 0)
-      ),
-    []
-  );
-
-  const activeStopIds = useMemo(() => {
-    const ids: Record<string, boolean> = {};
-    if (activeRoute) {
-      activeRoute.stops.forEach((s) => {
-        ids[s.id] = true;
-      });
-    }
-    return ids;
-  }, [activeRoute]);
-
-  const purplePath = purpleStations.map((s) => `${s.svgX},${s.svgY}`).join(' ');
-  const aquaPath = aquaStations.map((s) => `${s.svgX},${s.svgY}`).join(' ');
-
-  return (
-    <div className="relative w-full h-full min-h-[320px] bg-slate-50 rounded-xl border border-slate-200 overflow-hidden flex flex-col justify-between p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 px-1">
-        <div className="flex items-center gap-4">
-          <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
-            <span className="w-3 h-1 rounded-full bg-violet-600 inline-block" />
-            Purple Line (PCMC – Swargate)
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
-            <span className="w-3 h-1 rounded-full bg-cyan-500 inline-block" />
-            Aqua Line (Vanaz – Ramwadi)
-          </span>
-        </div>
-        <span className="text-slate-500">
-          {hoveredStation
-            ? `${hoveredStation.name} · ${hoveredStation.marathiName}`
-            : 'Tap any station node'}
-        </span>
-      </div>
-
-      <svg
-        viewBox="0 0 900 470"
-        className="w-full h-full max-h-[340px] select-none"
-        role="img"
-        aria-label="Pune Metro Purple and Aqua Line Schematic Map"
-      >
-        <path
-          d="M 40 315 Q 240 245 450 285 T 870 225"
-          fill="none"
-          stroke="#E0F2FE"
-          strokeWidth="16"
-          strokeLinecap="round"
-        />
-
-        <polyline
-          points={purplePath}
-          fill="none"
-          stroke="#7C3AED"
-          strokeOpacity={activeRoute ? 0.25 : 0.85}
-          strokeWidth="6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-
-        <polyline
-          points={aquaPath}
-          fill="none"
-          stroke="#06B6D4"
-          strokeOpacity={activeRoute ? 0.25 : 0.85}
-          strokeWidth="6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-
-        {activeRoute && activeRoute.stops.length >= 2 && (
-          <polyline
-            points={activeRoute.stops.map((s) => `${s.svgX},${s.svgY}`).join(' ')}
-            fill="none"
-            stroke="#0F172A"
-            strokeWidth="8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        )}
-
-        {activeRoute &&
-          activeRoute.stops.slice(0, -1).map((stop, idx) => {
-            const next = activeRoute.stops[idx + 1];
-            const isPurple = stop.lines.includes('PURPLE') && next.lines.includes('PURPLE');
-            return (
-              <line
-                key={`${stop.id}-${next.id}`}
-                x1={stop.svgX}
-                y1={stop.svgY}
-                x2={next.svgX}
-                y2={next.svgY}
-                stroke={isPurple ? '#7C3AED' : '#06B6D4'}
-                strokeWidth="5"
-                strokeLinecap="round"
-              />
-            );
-          })}
-
-        {PUNE_METRO_STATIONS.map((station) => {
-          const isOrigin = activeRoute
-            ? activeRoute.origin.id === station.id
-            : selectedOriginId === station.id;
-          const isDest = activeRoute?.destination.id === station.id;
-          const isInterchange = station.interchange;
-          const isInRoute = activeStopIds[station.id];
-          const isPurpleOnly = station.line === 'PURPLE';
-          const strokeColor = isOrigin
-            ? '#0F172A'
-            : isDest
-              ? '#7C3AED'
-              : isPurpleOnly
-                ? '#7C3AED'
-                : '#06B6D4';
-
-          const showLabel =
-            isOrigin ||
-            isDest ||
-            isInterchange ||
-            station.id === 'pcmc-bhavan' ||
-            station.id === 'swargate' ||
-            station.id === 'vanaz' ||
-            station.id === 'ramwadi' ||
-            station.id === 'deccan-gymkhana' ||
-            station.id === 'pmc-bhavan' ||
-            station.id === 'pune-railway-station' ||
-            station.id === 'shivaji-nagar' ||
-            station.id === 'kasba-peth';
-
-          return (
-            <g
-              key={station.id}
-              className="cursor-pointer"
-              onClick={() => onSelectStation?.(station)}
-              onMouseEnter={() => setHoveredStation(station)}
-              onMouseLeave={() => setHoveredStation(null)}
-            >
-              <circle cx={station.svgX} cy={station.svgY} r={14} fill="transparent" />
-              <circle
-                cx={station.svgX}
-                cy={station.svgY}
-                r={isInterchange ? 9 : isOrigin || isDest ? 8 : 5.5}
-                fill={isOrigin || isDest ? strokeColor : '#FFFFFF'}
-                stroke={strokeColor}
-                strokeWidth={isInRoute || isInterchange ? 3 : 2.5}
-                opacity={!activeRoute || isInRoute || isInterchange ? 1 : 0.45}
-              />
-              {showLabel && (
-                <text
-                  x={station.svgX + (station.line === 'PURPLE' ? 12 : 0)}
-                  y={station.svgY + (station.line === 'PURPLE' ? 4 : -13)}
-                  textAnchor={station.line === 'PURPLE' ? 'start' : 'middle'}
-                  className="text-[10px] font-medium fill-slate-700 pointer-events-none"
-                  style={{ fontFamily: 'var(--font-sans)' }}
-                >
-                  {formatShortStationName(station.name)}
-                </text>
-              )}
-            </g>
-          );
-        })}
-
-        {activeRoute &&
-          startPoint &&
-          haversineKm(activeRoute.origin.lat, activeRoute.origin.lng, startPoint.lat, startPoint.lng) >=
-            0.03 && (
-            <g
-              transform={`translate(${Math.max(40, activeRoute.origin.svgX - 36)}, ${Math.min(435, activeRoute.origin.svgY + 46)})`}
-            >
-              <line
-                x1={36}
-                y1={-46}
-                x2={0}
-                y2={0}
-                stroke="#059669"
-                strokeWidth="3"
-                strokeDasharray="5 3"
-              />
-              <circle cx={0} cy={0} r={7} fill="#059669" stroke="#FFFFFF" strokeWidth="2" />
-              <text
-                x={12}
-                y={4}
-                className="text-[11px] font-semibold fill-emerald-800"
-                style={{ fontFamily: 'var(--font-display)' }}
-              >
-                {startPoint.name} → {formatShortStationName(activeRoute.origin.name)}
-              </text>
-            </g>
-          )}
-
-        {activeRoute && landmark && (
-          <g
-            transform={`translate(${activeRoute.destination.svgX + 26}, ${activeRoute.destination.svgY + 34})`}
-          >
-            <line
-              x1={-26}
-              y1={-34}
-              x2={0}
-              y2={0}
-              stroke="#E11D48"
-              strokeWidth="2.5"
-              strokeDasharray="4 3"
-            />
-            <circle cx={0} cy={0} r={6} fill="#E11D48" />
-            <text
-              x={10}
-              y={4}
-              className="text-[11px] font-semibold fill-slate-900"
-              style={{ fontFamily: 'var(--font-display)' }}
-            >
-              {landmark.name}
-            </text>
-          </g>
-        )}
-      </svg>
-    </div>
-  );
-}
-
 export default function PuneMetroMap({
   selectedOriginId,
   activeRoute,
@@ -837,9 +695,11 @@ export default function PuneMetroMap({
   onLegMetrics,
   quotaExceeded,
   onQuotaExceeded,
+  accessModeOverride,
+  focusAccessNonce,
+  isWalkNavActive,
 }: PuneMetroMapProps) {
   const canUseGoogleMaps = Boolean(MAPS_API_KEY) && !quotaExceeded;
-  const [preferSchematic, setPreferSchematic] = useState(!canUseGoogleMaps);
   const [recenterNonce, setRecenterNonce] = useState(0);
 
   const startPoint =
@@ -875,77 +735,50 @@ export default function PuneMetroMap({
     [onLegMetrics]
   );
 
-  const showingLiveMap = canUseGoogleMaps && !preferSchematic;
+  const usingOsmFallback = !canUseGoogleMaps;
 
   return (
-    <div className="relative w-full h-full min-h-[340px]">
-      {canUseGoogleMaps && (
-        <div className="absolute top-3 right-3 z-10 flex items-center bg-white/95 backdrop-blur border border-slate-200 rounded-lg p-1 shadow-sm">
+    <div className="relative z-0 isolate w-full h-full min-h-[340px]">
+      {/* Bottom-Right Floating Map Controls (GPS + Fit Route) */}
+      <div
+        className={`absolute right-3 z-20 flex flex-col gap-2 ${
+          usingOsmFallback ? 'bottom-7' : 'bottom-3'
+        }`}
+      >
+        {onLocateMe && (
           <button
             type="button"
-            onClick={() => setPreferSchematic(false)}
-            className={`min-h-[34px] px-3 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
-              showingLiveMap
-                ? 'bg-slate-900 text-white'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
+            onClick={onLocateMe}
+            disabled={isLocating}
+            title="Use my current GPS location"
+            className="min-h-[40px] px-3 rounded-xl bg-white/95 hover:bg-white text-slate-900 border border-slate-200 shadow-md text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
           >
-            <MapPin className="w-3.5 h-3.5" />
-            Live Map
+            {isLocating ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+            ) : (
+              <LocateFixed
+                className={`w-3.5 h-3.5 ${userCoords ? 'text-emerald-600' : 'text-slate-600'}`}
+              />
+            )}
+            {userCoords ? 'GPS Active' : 'Locate Me'}
           </button>
+        )}
+        {(activeRoute || (disambiguationCandidates && disambiguationCandidates.length > 0)) && (
           <button
             type="button"
-            onClick={() => setPreferSchematic(true)}
-            className={`min-h-[34px] px-3 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
-              !showingLiveMap
-                ? 'bg-slate-900 text-white'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
+            onClick={() => setRecenterNonce((n) => n + 1)}
+            title="Recenter route"
+            className="min-h-[36px] px-3 rounded-xl bg-white/95 hover:bg-white text-slate-700 border border-slate-200 shadow-md text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
           >
-            <Layers className="w-3.5 h-3.5" />
-            Schematic
+            <Crosshair className="w-3.5 h-3.5" />
+            Fit Route
           </button>
-        </div>
-      )}
-
-      {/* Uber/Ola-style Bottom-Right Floating Map Controls */}
-      {showingLiveMap && (
-        <div className="absolute bottom-3 right-3 z-10 flex flex-col gap-2">
-          {onLocateMe && (
-            <button
-              type="button"
-              onClick={onLocateMe}
-              disabled={isLocating}
-              title="Use my current GPS location"
-              className="min-h-[40px] px-3 rounded-xl bg-white/95 hover:bg-white text-slate-900 border border-slate-200 shadow-md text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              {isLocating ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
-              ) : (
-                <LocateFixed
-                  className={`w-3.5 h-3.5 ${userCoords ? 'text-emerald-600' : 'text-slate-600'}`}
-                />
-              )}
-              {userCoords ? 'GPS Active' : 'Locate Me'}
-            </button>
-          )}
-          {(activeRoute || (disambiguationCandidates && disambiguationCandidates.length > 0)) && (
-            <button
-              type="button"
-              onClick={() => setRecenterNonce((n) => n + 1)}
-              title="Recenter route"
-              className="min-h-[36px] px-3 rounded-xl bg-white/95 hover:bg-white text-slate-700 border border-slate-200 shadow-md text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Crosshair className="w-3.5 h-3.5" />
-              Fit Route
-            </button>
-          )}
-        </div>
-      )}
+        )}
+      </div>
 
       {/* Compact Color Legend on Active Route */}
-      {showingLiveMap && activeRoute && (
-        <div className="absolute bottom-3 left-3 z-10 bg-white/95 backdrop-blur border border-slate-200 rounded-xl px-3 py-1.5 shadow-md flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-700 pointer-events-none">
+      {activeRoute && (
+        <div className="absolute bottom-3 left-3 z-20 bg-white/95 backdrop-blur border border-slate-200 rounded-xl px-3 py-1.5 shadow-md flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-700 pointer-events-none">
           {startPoint && (
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3 h-1 rounded-full bg-emerald-600 inline-block" />
@@ -965,8 +798,8 @@ export default function PuneMetroMap({
         </div>
       )}
 
-      {showingLiveMap ? (
-        <div className="w-full h-full min-h-[340px] rounded-xl overflow-hidden border border-slate-200">
+      {canUseGoogleMaps ? (
+        <div className="relative z-0 isolate w-full h-full min-h-[340px] rounded-xl overflow-hidden border border-slate-200">
           <APIProvider apiKey={MAPS_API_KEY} language="en" region="IN">
             <GoogleMap
               defaultCenter={mapCenter}
@@ -988,6 +821,9 @@ export default function PuneMetroMap({
                 userCoords={userCoords}
                 disambiguationCandidates={disambiguationCandidates}
                 recenterNonce={recenterNonce}
+                accessModeOverride={accessModeOverride}
+                focusAccessNonce={focusAccessNonce}
+                isWalkNavActive={isWalkNavActive}
                 onLegMetrics={handleMetrics}
                 onQuotaExceeded={onQuotaExceeded}
               />
@@ -1198,13 +1034,21 @@ export default function PuneMetroMap({
           </APIProvider>
         </div>
       ) : (
-        <InteractiveSvgSchematic
+        <LeafletOsmMap
           selectedOriginId={selectedOriginId}
           activeRoute={activeRoute}
           originLandmark={originLandmark}
           landmark={landmark}
           userCoords={userCoords}
+          disambiguationCandidates={disambiguationCandidates}
+          highlightedCandidateId={highlightedCandidateId}
+          onSelectCandidate={onSelectCandidate}
           onSelectStation={onSelectStation}
+          onLegMetrics={handleMetrics}
+          recenterNonce={recenterNonce}
+          accessModeOverride={accessModeOverride}
+          focusAccessNonce={focusAccessNonce}
+          isWalkNavActive={isWalkNavActive}
         />
       )}
     </div>

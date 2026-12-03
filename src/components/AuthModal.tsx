@@ -1,21 +1,34 @@
 import React, { useState } from 'react';
-import { Loader2, LogIn, X } from 'lucide-react';
+import { Loader2, Shield, UserCheck, X } from 'lucide-react';
 import {
   isSupabaseConfigured,
   signInWithEmail,
-  signInWithGoogle,
   signUpWithEmail,
+  type UserRole,
 } from '../lib/supabase';
+import { TRANSLATIONS, type AppLang } from '../lib/i18n';
+
+export interface UnifiedAuthResult {
+  id: string;
+  role: UserRole;
+  fullName: string;
+  email?: string;
+  username?: string;
+  stationName?: string;
+  token?: string;
+}
 
 interface AuthModalProps {
   isOpen: boolean;
+  lang: AppLang;
   onClose: () => void;
-  onAuthenticated: (user: { id: string; email: string; fullName: string }) => void;
+  onAuthenticated: (user: UnifiedAuthResult) => void;
 }
 
-export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModalProps) {
+export default function AuthModal({ isOpen, lang, onClose, onAuthenticated }: AuthModalProps) {
+  const t = TRANSLATIONS[lang].auth;
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -27,40 +40,95 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
     e.preventDefault();
     setErrorMsg(null);
     setIsLoading(true);
+    const trimmedId = identifier.trim();
+
     try {
+      if (mode === 'signin') {
+        // Unified server login checks Admin -> Staff -> Local Commuter seamlessly
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            identifier: trimmedId,
+            password,
+          }),
+        });
+        const data = await res.json();
+
+        if (res.ok && data.user) {
+          setPassword('');
+          onAuthenticated({
+            id: data.user.id,
+            role: data.user.role,
+            fullName: data.user.fullName,
+            email: data.user.email,
+            username: data.user.username,
+            stationName: data.user.stationName,
+            token: data.token,
+          });
+          onClose();
+          return;
+        }
+
+        // If identifier is an email and Supabase is configured, try Supabase Auth too
+        if (res.status === 401 && trimmedId.includes('@') && isSupabaseConfigured) {
+          const supaData = await signInWithEmail(trimmedId, password);
+          if (supaData.user) {
+            setPassword('');
+            onAuthenticated({
+              id: supaData.user.id,
+              role: 'commuter',
+              email: supaData.user.email || trimmedId,
+              fullName:
+                (supaData.user.user_metadata?.full_name as string) ||
+                trimmedId.split('@')[0] ||
+                'Commuter',
+            });
+            onClose();
+            return;
+          }
+        }
+
+        throw new Error(data?.error || 'Invalid email/username or password.');
+      }
+
+      // Commuter account creation
       if (!isSupabaseConfigured) {
+        const res = await fetch('/api/auth/commuter/signup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: trimmedId,
+            password,
+            fullName: fullName.trim(),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data?.error || 'Could not create commuter account.');
+        }
+        setPassword('');
         onAuthenticated({
-          id: `demo-${email.replace(/[^a-z0-9]/gi, '').slice(0, 12) || 'user'}`,
-          email: email || 'commuter@punemetro.demo',
-          fullName: fullName || email.split('@')[0] || 'Pune Commuter',
+          id: data.user.id,
+          role: 'commuter',
+          email: data.user.email,
+          fullName: data.user.fullName,
+          token: data.token,
         });
         onClose();
         return;
       }
 
-      if (mode === 'signin') {
-        const data = await signInWithEmail(email, password);
-        if (data.user) {
-          onAuthenticated({
-            id: data.user.id,
-            email: data.user.email || email,
-            fullName:
-              (data.user.user_metadata?.full_name as string) ||
-              email.split('@')[0] ||
-              'Commuter',
-          });
-          onClose();
-        }
-      } else {
-        const data = await signUpWithEmail(email, password, fullName);
-        if (data.user) {
-          onAuthenticated({
-            id: data.user.id,
-            email: data.user.email || email,
-            fullName: fullName || 'Commuter',
-          });
-          onClose();
-        }
+      const supaSignUp = await signUpWithEmail(trimmedId, password, fullName.trim());
+      if (supaSignUp.user) {
+        setPassword('');
+        onAuthenticated({
+          id: supaSignUp.user.id,
+          role: 'commuter',
+          email: supaSignUp.user.email || trimmedId,
+          fullName: fullName.trim() || 'Commuter',
+        });
+        onClose();
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Authentication failed.');
@@ -69,36 +137,17 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
     }
   };
 
-  const handleGoogle = async () => {
-    setErrorMsg(null);
-    if (!isSupabaseConfigured) {
-      onAuthenticated({
-        id: 'demo-google-commuter',
-        email: 'commuter@punemetro.demo',
-        fullName: 'Aarav Kulkarni',
-      });
-      onClose();
-      return;
-    }
-    try {
-      await signInWithGoogle();
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Google sign-in unavailable.');
-    }
-  };
-
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-5">
-        <div className="flex items-center justify-between">
+        <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-slate-900">
-              {mode === 'signin' ? 'Sign In to MetroFlow Pune' : 'Create Commuter Account'}
+              {mode === 'signin' ? t.signInTitle : t.createTitle}
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {isSupabaseConfigured
-                ? 'Connected to Supabase Auth'
-                : 'Demo profile mode active (use Role Switcher in header anytime)'}
+            <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5">
+              <UserCheck className="w-3.5 h-3.5 text-violet-600 shrink-0" />
+              <span>{mode === 'signin' ? t.signInSub : t.createSub}</span>
             </p>
           </div>
           <button
@@ -111,20 +160,6 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={handleGoogle}
-          className="w-full min-h-[44px] rounded-xl border border-slate-200 hover:bg-slate-50 text-sm font-medium text-slate-800 flex items-center justify-center gap-2 transition-colors"
-        >
-          <LogIn className="w-4 h-4 text-violet-600" />
-          Continue with Google
-        </button>
-
-        <div className="relative flex items-center justify-center text-xs text-slate-400">
-          <span className="bg-white px-3 z-10">or email</span>
-          <div className="absolute inset-x-0 h-px bg-slate-200" />
-        </div>
-
         <form onSubmit={handleSubmit} className="space-y-3.5">
           {mode === 'signup' && (
             <input
@@ -132,47 +167,68 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
               required
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
-              placeholder="Full name"
+              placeholder={t.fullNamePlaceholder}
               className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-violet-600"
             />
           )}
+
           <input
-            type="email"
+            type={mode === 'signup' ? 'email' : 'text'}
             required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="Email address"
-            className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-violet-600"
-          />
-          <input
-            type="password"
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Password"
+            autoComplete="username"
+            value={identifier}
+            onChange={(e) => setIdentifier(e.target.value)}
+            placeholder={
+              mode === 'signin' ? t.identifierPlaceholder : 'Email address'
+            }
             className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-violet-600"
           />
 
-          {errorMsg && <p className="text-xs text-red-700">{errorMsg}</p>}
+          <input
+            type="password"
+            required
+            minLength={mode === 'signup' ? 6 : 1}
+            autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder={mode === 'signup' ? t.newPasswordPlaceholder : t.passwordPlaceholder}
+            className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-violet-600"
+          />
+
+          {errorMsg && (
+            <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
+              {errorMsg}
+            </p>
+          )}
 
           <button
             type="submit"
             disabled={isLoading}
-            className="w-full min-h-[44px] rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+            className="w-full min-h-[44px] rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-60 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
           >
             {isLoading && <Loader2 className="w-4 h-4 animate-spin" />}
-            {mode === 'signin' ? 'Sign In' : 'Create Account'}
+            {mode === 'signin' ? t.signInBtn : t.createBtn}
           </button>
         </form>
 
+        {mode === 'signin' && (
+          <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex items-start gap-2 text-[11px] text-slate-600">
+            <Shield className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
+            <span>{t.roleHint}</span>
+          </div>
+        )}
+
         <p className="text-xs text-center text-slate-600">
-          {mode === 'signin' ? 'New commuter?' : 'Already registered?'}{' '}
+          {mode === 'signin' ? t.newCommuterPrompt : t.alreadyPrompt}{' '}
           <button
             type="button"
-            onClick={() => setMode(mode === 'signin' ? 'signup' : 'signin')}
+            onClick={() => {
+              setErrorMsg(null);
+              setMode(mode === 'signin' ? 'signup' : 'signin');
+            }}
             className="font-semibold text-violet-700 hover:underline"
           >
-            {mode === 'signin' ? 'Create account' : 'Sign in'}
+            {mode === 'signin' ? t.createLink : t.signInLink}
           </button>
         </p>
       </div>

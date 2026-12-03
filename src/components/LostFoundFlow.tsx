@@ -1,510 +1,429 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   BellRing,
+  Building2,
   CheckCircle2,
-  KeyRound,
   Loader2,
-  Lock,
   MapPin,
-  Mic,
   PackageSearch,
-  RotateCcw,
   Search,
-  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
-import type { FoundItemPublic } from '../lib/supabase';
+import type { FoundItemPublic, LostClaimRequest } from '../lib/supabase';
+import { TRANSLATIONS, type AppLang } from '../lib/i18n';
 
-export type LostFoundState = 'SEARCH' | 'SECURITY_GATE' | 'VERIFIED_PASS' | 'NO_MATCH';
+export type LostFoundState = 'BROWSE' | 'CLAIM_FORM' | 'CLAIM_PASS';
 
 interface LostFoundFlowProps {
+  lang: AppLang;
   fsmState: LostFoundState;
   lastQuery: string;
-  matchedItem: FoundItemPublic | null;
-  verifiedItem: FoundItemPublic | null;
-  onSearchResult: (query: string, match: FoundItemPublic | null) => void;
-  onVerified: (item: FoundItemPublic) => void;
-  onReset: () => void;
+  items: FoundItemPublic[];
+  selectedItem: FoundItemPublic | null;
+  submittedClaim: LostClaimRequest | null;
+  onItemsLoaded: (query: string, items: FoundItemPublic[]) => void;
+  onSelectItemForClaim: (item: FoundItemPublic) => void;
+  onClaimSubmitted: (claim: LostClaimRequest, updatedItem: FoundItemPublic) => void;
+  onBackToList: () => void;
 }
 
-const SAMPLE_SEARCHES = [
-  'Blue Wildcraft backpack',
-  'Black leather wallet',
-  'Orange earbuds case',
-  'Silver steel water bottle',
-];
-
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const result = String(reader.result || '');
-      const idx = result.indexOf(',');
-      resolve(idx >= 0 ? result.slice(idx + 1) : result);
-    };
-    reader.onerror = () => reject(new Error('Audio encoding failed.'));
-    reader.readAsDataURL(blob);
-  });
-}
+const QUICK_FILTERS = ['Backpack', 'Wallet', 'Earbuds', 'Bottle'];
 
 export default function LostFoundFlow({
+  lang,
   fsmState,
   lastQuery,
-  matchedItem,
-  verifiedItem,
-  onSearchResult,
-  onVerified,
-  onReset,
+  items,
+  selectedItem,
+  submittedClaim,
+  onItemsLoaded,
+  onSelectItemForClaim,
+  onClaimSubmitted,
+  onBackToList,
 }: LostFoundFlowProps) {
+  const t = TRANSLATIONS[lang].lost;
   const [searchText, setSearchText] = useState(lastQuery);
-  const [answerText, setAnswerText] = useState('');
-  const [attemptsRemaining, setAttemptsRemaining] = useState(2);
-  const [lockedOutMessage, setLockedOutMessage] = useState<string | null>(null);
-  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
-  const [isSearching, setIsSearching] = useState(false);
-  const [isVerifying, setIsVerifying] = useState(false);
-  const [isRecordingAnswer, setIsRecordingAnswer] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [alertSaved, setAlertSaved] = useState(false);
-  const [imgFailed, setImgFailed] = useState(false);
 
-  const sessionKeyRef = useRef(`sess-${Date.now()}`);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
+  // Online Pre-Claim form states
+  const [claimantName, setClaimantName] = useState('');
+  const [claimantPhone, setClaimantPhone] = useState('');
+  const [submittedDetail, setSubmittedDetail] = useState('');
+  const [isSubmittingClaim, setIsSubmittingClaim] = useState(false);
 
-  const handleSearch = async (queryOverride?: string) => {
-    const query = (queryOverride ?? searchText).trim();
-    if (!query || isSearching) return;
-    setIsSearching(true);
-    setFeedbackMsg(null);
-    setLockedOutMessage(null);
-    setAttemptsRemaining(2);
-    setAnswerText('');
-    setAlertSaved(false);
-    setImgFailed(false);
+  useEffect(() => {
+    setSearchText(lastQuery);
+  }, [lastQuery]);
 
-    try {
-      const res = await fetch('/api/lost-found/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Search failed.');
-      onSearchResult(query, data.match ?? null);
-    } catch (err: any) {
-      setFeedbackMsg(err?.message || 'Unable to search lost items.');
-    } finally {
-      setIsSearching(false);
-    }
-  };
-
-  const handleVerifyAnswer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!matchedItem || !answerText.trim() || isVerifying || lockedOutMessage) return;
-    setIsVerifying(true);
-    setFeedbackMsg(null);
-
-    try {
-      const res = await fetch('/api/lost-found/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          itemId: matchedItem.id,
-          answer: answerText.trim(),
-          sessionKey: sessionKeyRef.current,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Verification request failed.');
-
-      if (data.verified && data.item) {
-        onVerified(data.item);
-      } else {
-        setAttemptsRemaining(data.attemptsRemaining ?? 0);
-        if (data.lockedOut) {
-          setLockedOutMessage(
-            data.message || `Visit ${matchedItem.station_name} Helpdesk with ID.`
-          );
-        } else {
-          setFeedbackMsg(data.message || 'Answer did not match. 1 attempt remaining.');
-        }
+  const fetchItems = useCallback(
+    async (queryStr: string) => {
+      setIsLoading(true);
+      setErrorMsg(null);
+      setAlertSaved(false);
+      try {
+        const res = await fetch('/api/lost-found/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: queryStr.trim() }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || 'Unable to load found items.');
+        onItemsLoaded(queryStr.trim(), Array.isArray(data.items) ? data.items : []);
+      } catch (err: any) {
+        setErrorMsg(err?.message || 'Unable to load found items.');
+      } finally {
+        setIsLoading(false);
       }
-    } catch (err: any) {
-      setFeedbackMsg(err?.message || 'Could not verify ownership.');
-    } finally {
-      setIsVerifying(false);
+    },
+    [onItemsLoaded]
+  );
+
+  // Auto-load station inventory on initial mount if empty and no query yet
+  useEffect(() => {
+    if (fsmState === 'BROWSE' && items.length === 0 && !lastQuery) {
+      fetchItems('');
     }
-  };
-
-  const handleAnswerMicToggle = async () => {
-    if (isRecordingAnswer) {
-      if (recorderRef.current?.state === 'recording') {
-        recorderRef.current.stop();
-      }
-      setIsRecordingAnswer(false);
-      return;
-    }
-
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setFeedbackMsg('Microphone unavailable. Please type your short answer.');
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
-      const recorder = new MediaRecorder(stream, { mimeType });
-      recorderRef.current = recorder;
-      chunksRef.current = [];
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunksRef.current.push(ev.data);
-      };
-
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunksRef.current, { type: mimeType });
-        chunksRef.current = [];
-        if (blob.size < 800) return;
-
-        try {
-          const audioBase64 = await blobToBase64(blob);
-          const res = await fetch('/api/lost-found/transcribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ audioBase64, mimeType }),
-          });
-          const data = await res.json();
-          if (res.ok && data.transcript) {
-            setAnswerText(data.transcript);
-          }
-        } catch {
-          setFeedbackMsg('Could not transcribe audio. Type your short answer.');
-        }
-      };
-
-      recorder.start();
-      setIsRecordingAnswer(true);
-    } catch {
-      setFeedbackMsg('Microphone permission denied. Type your short answer.');
-    }
-  };
+  }, [fsmState, items.length, lastQuery, fetchItems]);
 
   const handleSaveAlert = async () => {
     try {
       const res = await fetch('/api/lost-found/alerts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: lastQuery || searchText }),
+        body: JSON.stringify({ query: lastQuery || searchText || 'Unlisted lost item' }),
       });
       if (res.ok) setAlertSaved(true);
     } catch {
-      setFeedbackMsg('Could not save alert right now.');
+      setErrorMsg('Could not notify station desk right now.');
     }
   };
 
-  const handleFullReset = () => {
-    setSearchText('');
-    setAnswerText('');
-    setFeedbackMsg(null);
-    setLockedOutMessage(null);
-    setAttemptsRemaining(2);
-    setAlertSaved(false);
-    setImgFailed(false);
-    sessionKeyRef.current = `sess-${Date.now()}`;
-    onReset();
+  const handleClaimSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedItem || isSubmittingClaim) return;
+    setIsSubmittingClaim(true);
+    setErrorMsg(null);
+
+    try {
+      const res = await fetch('/api/lost-found/claim-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemId: selectedItem.id,
+          claimantName: claimantName.trim(),
+          claimantPhone: claimantPhone.trim(),
+          submittedDetail: submittedDetail.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Could not submit online claim.');
+      setClaimantName('');
+      setClaimantPhone('');
+      setSubmittedDetail('');
+      onClaimSubmitted(data.claim, data.item);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to register online claim.');
+    } finally {
+      setIsSubmittingClaim(false);
+    }
   };
 
-  // STATE 3 — VERIFIED CLAIM PASS (TERMINAL STATE)
-  if (fsmState === 'VERIFIED_PASS' && verifiedItem) {
+  // STATE C — CLAIM REFERENCE PASS (Instructs Commuter to Visit Station for Physical Verification)
+  if (fsmState === 'CLAIM_PASS' && selectedItem && submittedClaim) {
     return (
-      <section className="max-w-3xl mx-auto bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-200">
+      <section className="max-w-2xl mx-auto bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-6">
+        <div className="flex items-start gap-3 pb-5 border-b border-slate-200">
+          <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+            <CheckCircle2 className="w-5 h-5" />
+          </div>
           <div>
-            <p className="text-xs font-medium text-emerald-700 flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4" />
-              Ownership Verified · Ready for Collection
-            </p>
-            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 mt-1">
-              {verifiedItem.primary_color} {verifiedItem.category}
-            </h2>
-            <p className="text-xs text-slate-500 mt-1">
-              {verifiedItem.station_name} · {verifiedItem.counter_location || 'Station Helpdesk'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleFullReset}
-            className="min-h-[44px] px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium whitespace-nowrap transition-colors"
-          >
-            Done
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-6 pt-6 items-center">
-          <div className="md:col-span-6 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 aspect-[4/3] flex items-center justify-center">
-            {verifiedItem.image_url && !imgFailed ? (
-              <img
-                src={verifiedItem.image_url}
-                alt={`${verifiedItem.primary_color} ${verifiedItem.category}`}
-                referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <div className="p-6 text-center text-slate-500">
-                <PackageSearch className="w-10 h-10 mx-auto mb-2 text-slate-400" />
-                <p className="text-sm font-medium text-slate-700">
-                  {verifiedItem.primary_color} {verifiedItem.category}
-                </p>
-              </div>
-            )}
-          </div>
-
-          <div className="md:col-span-6 space-y-5">
-            <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 text-center">
-              <span className="text-xs font-medium text-slate-500 flex items-center justify-center gap-1.5">
-                <KeyRound className="w-3.5 h-3.5 text-violet-600" />
-                4-Digit Station Claim OTP
-              </span>
-              <p className="text-4xl font-bold font-mono tracking-[0.25em] text-slate-900 mt-2 tabular-nums">
-                {verifiedItem.claim_otp}
-              </p>
-            </div>
-
-            <div className="space-y-2 text-sm text-slate-700">
-              <p className="flex items-start gap-2">
-                <MapPin className="w-4 h-4 text-cyan-600 shrink-0 mt-0.5" />
-                <span>
-                  Collect at{' '}
-                  <strong className="font-semibold text-slate-900">
-                    {verifiedItem.counter_location || `${verifiedItem.station_name} Helpdesk`}
-                  </strong>
-                  .
-                </span>
-              </p>
-              <p className="text-xs text-slate-500">
-                Show this Claim OTP and a valid government ID to the station staff officer to mark the item claimed.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleFullReset}
-              className="w-full min-h-[44px] rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold transition-colors"
-            >
-              Done
-            </button>
+            <h2 className="text-lg sm:text-xl font-bold text-slate-900">{t.passTitle}</h2>
+            <p className="text-xs sm:text-sm text-slate-600 mt-1">{t.passSub}</p>
           </div>
         </div>
-      </section>
-    );
-  }
 
-  // STATE 2 — MATCH FOUND / SECURITY GATE
-  if (fsmState === 'SECURITY_GATE' && matchedItem) {
-    return (
-      <section className="max-w-2xl mx-auto bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-sm">
-        <div className="flex items-start justify-between gap-4 pb-5 border-b border-slate-200">
-          <div>
-            <p className="text-xs font-medium text-violet-700 flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5" />
-              Anti-Theft Verification Gate · Photo Locked
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 text-center">
+            <span className="text-xs font-medium text-slate-500 block">{t.refCodeLabel}</span>
+            <p className="text-3xl font-bold font-mono tracking-wider text-violet-700 mt-2 tabular-nums">
+              {submittedClaim.reference_code}
             </p>
-            <h2 className="text-xl font-bold text-slate-900 mt-1">
-              Potential Match at {matchedItem.station_name}
-            </h2>
-            <p className="text-xs text-slate-500 mt-1">
-              {matchedItem.category} · {matchedItem.primary_color}
+            <p className="text-xs text-slate-600 mt-2">
+              {selectedItem.primary_color} {selectedItem.category}
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={handleFullReset}
-            className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-700 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            New Search
-          </button>
-        </div>
-
-        <div className="py-5 space-y-5">
-          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-            <p className="text-sm text-slate-700">{matchedItem.public_summary}</p>
+          <div className="p-5 rounded-xl bg-cyan-50 border border-cyan-200 space-y-2">
+            <span className="text-xs font-semibold text-cyan-800 flex items-center gap-1.5">
+              <MapPin className="w-4 h-4 shrink-0" />
+              {t.visitStationTitle}
+            </span>
+            <p className="text-base font-bold text-slate-900">{selectedItem.station_name}</p>
+            <p className="text-xs font-medium text-cyan-900">{selectedItem.counter_location}</p>
+            <p className="text-xs text-slate-600 pt-1">{t.visitStationBody}</p>
           </div>
-
-          {lockedOutMessage ? (
-            <div className="p-5 rounded-xl bg-amber-50 border border-amber-200 space-y-3">
-              <div className="flex items-start gap-2.5 text-amber-900">
-                <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5" />
-                <div>
-                  <h3 className="text-sm font-semibold">Manual Helpdesk Verification Required</h3>
-                  <p className="text-sm mt-1">{lockedOutMessage}</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleFullReset}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium transition-colors"
-              >
-                Done
-              </button>
-            </div>
-          ) : (
-            <form onSubmit={handleVerifyAnswer} className="space-y-4">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <label className="text-sm font-semibold text-slate-900">
-                    {matchedItem.verification_question}
-                  </label>
-                  <span className="text-xs text-slate-500 font-mono tabular-nums shrink-0">
-                    {attemptsRemaining} {attemptsRemaining === 1 ? 'attempt' : 'attempts'} left
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={answerText}
-                    onChange={(e) => setAnswerText(e.target.value)}
-                    placeholder="Enter 1-3 word detail (e.g. red bicycle keychain)"
-                    className="flex-1 min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-600"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAnswerMicToggle}
-                    title={isRecordingAnswer ? 'Stop recording answer' : 'Speak short answer'}
-                    aria-label="Speak verification answer"
-                    className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center transition-colors shrink-0 ${
-                      isRecordingAnswer
-                        ? 'bg-violet-600 border-violet-600 text-white'
-                        : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                    }`}
-                  >
-                    <Mic className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              {feedbackMsg && (
-                <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 px-3 py-2 rounded-lg">
-                  {feedbackMsg}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                disabled={isVerifying || !answerText.trim()}
-                className="w-full min-h-[46px] rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
-              >
-                {isVerifying && <Loader2 className="w-4 h-4 animate-spin" />}
-                Verify Ownership
-              </button>
-            </form>
-          )}
-        </div>
-      </section>
-    );
-  }
-
-  // STATE 4 — NO MATCH FOUND (TERMINAL STATE)
-  if (fsmState === 'NO_MATCH') {
-    return (
-      <section className="max-w-xl mx-auto bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-sm text-center space-y-5">
-        <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center mx-auto">
-          <PackageSearch className="w-6 h-6" />
-        </div>
-        <div>
-          <h2 className="text-xl font-bold text-slate-900">No matching item logged yet</h2>
-          <p className="text-sm text-slate-600 mt-1.5">
-            No unclaimed item matched <strong className="text-slate-900">“{lastQuery}”</strong>. Station staff log recovered items continuously throughout the day.
-          </p>
         </div>
 
-        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-          <button
-            type="button"
-            onClick={handleSaveAlert}
-            disabled={alertSaved}
-            className="min-h-[44px] px-5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:bg-emerald-600 text-white text-sm font-semibold flex items-center gap-2 transition-colors"
-          >
-            {alertSaved ? <CheckCircle2 className="w-4 h-4" /> : <BellRing className="w-4 h-4" />}
-            {alertSaved ? 'Alert Saved' : 'Save Alert'}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleFullReset}
-            className="min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-medium flex items-center gap-2 transition-colors"
-          >
-            <RotateCcw className="w-4 h-4" />
-            Reset
-          </button>
-        </div>
-      </section>
-    );
-  }
-
-  // STATE 1 — SEARCH TRIGGER
-  return (
-    <section className="max-w-2xl mx-auto bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-6">
-      <div>
-        <p className="text-xs text-slate-500">Pune Metro Lost & Found · Privacy-Protected Matching</p>
-        <h2 className="text-xl sm:text-2xl font-bold text-slate-900 mt-1">
-          Find a Lost Belonging
-        </h2>
-        <p className="text-sm text-slate-600 mt-1">
-          Describe what you misplaced using the voice button below or enter a single search line.
-        </p>
-      </div>
-
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          handleSearch();
-        }}
-        className="flex flex-col sm:flex-row gap-2.5"
-      >
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            placeholder="e.g. Blue Wildcraft backpack or black wallet"
-            className="w-full min-h-[46px] pl-10 pr-4 rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-600"
-          />
-        </div>
         <button
-          type="submit"
-          disabled={isSearching || !searchText.trim()}
-          className="min-h-[46px] px-5 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+          type="button"
+          onClick={() => {
+            onBackToList();
+            fetchItems('');
+          }}
+          className="w-full min-h-[46px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold transition-colors"
         >
-          {isSearching && <Loader2 className="w-4 h-4 animate-spin" />}
-          Search Log
+          {t.doneResetBtn}
         </button>
-      </form>
+      </section>
+    );
+  }
 
-      {feedbackMsg && <p className="text-xs text-red-700">{feedbackMsg}</p>}
+  // STATE B — SIMPLE ONLINE PRE-CLAIM FORM
+  if (fsmState === 'CLAIM_FORM' && selectedItem) {
+    return (
+      <section className="max-w-xl mx-auto bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-5">
+        <button
+          type="button"
+          onClick={onBackToList}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          {t.cancelBtn}
+        </button>
 
-      <div className="pt-4 border-t border-slate-100">
-        <p className="text-xs font-medium text-slate-500 mb-2.5">Quick Test Queries</p>
-        <div className="flex flex-wrap gap-2">
-          {SAMPLE_SEARCHES.map((sample) => (
+        <div className="pb-4 border-b border-slate-200">
+          <h2 className="text-xl font-bold text-slate-900">{t.claimFormTitle}</h2>
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">{t.claimFormSub}</p>
+        </div>
+
+        <div className="p-4 rounded-xl bg-cyan-50 border border-cyan-200 flex items-start gap-3">
+          <Building2 className="w-5 h-5 text-cyan-700 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="text-sm font-bold text-slate-900">
+              {selectedItem.primary_color} {selectedItem.category}
+            </p>
+            <p className="text-xs text-slate-700">{selectedItem.public_summary}</p>
+            <p className="text-xs font-semibold text-cyan-900 pt-1">
+              {t.stationHeldAt}: {selectedItem.counter_location}
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleClaimSubmit} className="space-y-3.5">
+          <label className="block">
+            <span className="text-xs font-medium text-slate-700">{t.yourName}</span>
+            <input
+              type="text"
+              required
+              value={claimantName}
+              onChange={(e) => setClaimantName(e.target.value)}
+              placeholder="e.g. Aarav Kulkarni"
+              className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-violet-600"
+            />
+          </label>
+
+          <label className="block">
+            <span className="text-xs font-medium text-slate-700">{t.phoneLabel}</span>
+            <input
+              type="tel"
+              required
+              value={claimantPhone}
+              onChange={(e) => setClaimantPhone(e.target.value)}
+              placeholder="e.g. 9822011223"
+              className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-violet-600"
+            />
+          </label>
+
+          <label className="block">
+            <span className="text-xs font-medium text-slate-700">{t.detailLabel}</span>
+            <textarea
+              required
+              rows={2}
+              value={submittedDetail}
+              onChange={(e) => setSubmittedDetail(e.target.value)}
+              placeholder={t.detailPlaceholder}
+              className="mt-1 w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-violet-600"
+            />
+          </label>
+
+          {errorMsg && (
+            <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
+              {errorMsg}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={isSubmittingClaim}
+            className="w-full min-h-[46px] rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-60 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+          >
+            {isSubmittingClaim && <Loader2 className="w-4 h-4 animate-spin" />}
+            {t.submitClaimBtn}
+          </button>
+        </form>
+      </section>
+    );
+  }
+
+  // STATE A — EASY BROWSE & STATION LOCATION DIRECTORY
+  return (
+    <section className="max-w-4xl mx-auto space-y-5">
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-7 shadow-sm space-y-5">
+        <div>
+          <p className="text-xs font-medium text-cyan-700">{t.badge}</p>
+          <h2 className="text-xl sm:text-2xl font-bold text-slate-900 mt-1">{t.title}</h2>
+          <p className="text-sm text-slate-600 mt-1">{t.subtitle}</p>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            fetchItems(searchText);
+          }}
+          className="flex flex-col sm:flex-row gap-2.5"
+        >
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder={t.searchPlaceholder}
+              className="w-full min-h-[46px] pl-10 pr-4 rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-600"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={isLoading}
+            className="min-h-[46px] px-5 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+          >
+            {isLoading && <Loader2 className="w-4 h-4 animate-spin" />}
+            {t.searchBtn}
+          </button>
+          {lastQuery && (
             <button
-              key={sample}
               type="button"
               onClick={() => {
-                setSearchText(sample);
-                handleSearch(sample);
+                setSearchText('');
+                fetchItems('');
               }}
-              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 hover:border-violet-300 hover:bg-violet-50/60 text-xs font-medium text-slate-700 transition-colors"
+              className="min-h-[46px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-medium whitespace-nowrap shrink-0 transition-colors"
             >
-              {sample}
+              {t.showAllBtn}
+            </button>
+          )}
+        </form>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {QUICK_FILTERS.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              onClick={() => {
+                setSearchText(tag);
+                fetchItems(tag);
+              }}
+              className="min-h-[34px] px-3 rounded-lg border border-slate-200 hover:border-violet-300 hover:bg-violet-50/60 text-xs font-medium text-slate-700 transition-colors"
+            >
+              {tag}
             </button>
           ))}
         </div>
+
+        <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-slate-600">
+          <ShieldCheck className="w-4 h-4 text-cyan-700 shrink-0 mt-0.5" />
+          <span>{t.privacyBanner}</span>
+        </div>
+
+        {errorMsg && <p className="text-xs text-red-700">{errorMsg}</p>}
       </div>
+
+      {/* Station-Tagged Item Cards */}
+      {isLoading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {[1, 2, 3, 4].map((idx) => (
+            <div key={idx} className="h-44 rounded-2xl bg-white border border-slate-200 animate-pulse" />
+          ))}
+        </div>
+      ) : items.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-4">
+          <PackageSearch className="w-8 h-8 text-slate-400 mx-auto" />
+          <p className="text-sm font-medium text-slate-700">{t.noItems}</p>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={handleSaveAlert}
+              disabled={alertSaved}
+              className="min-h-[42px] px-4 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <BellRing className="w-4 h-4" />
+              {alertSaved ? t.alertSavedBtn : t.reportAlertBtn}
+            </button>
+            {lastQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchText('');
+                  fetchItems('');
+                }}
+                className="min-h-[42px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold"
+              >
+                {t.showAllBtn}
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {items.map((item) => (
+            <article
+              key={item.id}
+              className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col justify-between gap-4 hover:border-cyan-300 transition-colors"
+            >
+              <div className="space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      {item.primary_color} {item.category}
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-1">{item.public_summary}</p>
+                  </div>
+                </div>
+
+                {/* Clear Station Where Item Is Held */}
+                <div className="rounded-xl bg-cyan-50 border border-cyan-200 px-3.5 py-2.5 space-y-0.5">
+                  <span className="text-[11px] font-medium text-cyan-800 flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 shrink-0" />
+                    {t.stationHeldAt}
+                  </span>
+                  <p className="text-sm font-bold text-slate-900">{item.station_name}</p>
+                  <p className="text-xs text-slate-700">
+                    {t.counterLabel}: {item.counter_location}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                <span className="text-[11px] text-slate-500">
+                  {item.pending_claims_count && item.pending_claims_count > 0
+                    ? `${item.pending_claims_count} ${t.alreadyPending}`
+                    : item.station_name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onSelectItemForClaim(item)}
+                  className="min-h-[40px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap transition-colors"
+                >
+                  {t.claimItemBtn}
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

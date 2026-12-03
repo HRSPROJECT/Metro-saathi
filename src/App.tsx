@@ -1,15 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { UserCheck } from 'lucide-react';
+import { Globe, LogOut, UserCheck } from 'lucide-react';
 import { findNearestStation, type ComputedRoute } from './data/puneMetro';
 import {
   isSupabaseConfigured,
   signOutSupabase,
   supabase,
   type FoundItemPublic,
-  type TicketRecord,
-  type UserRole,
+  type LostClaimRequest,
 } from './lib/supabase';
+import { TRANSLATIONS, type AppLang } from './lib/i18n';
 import CommandBar, { type CommandPayload, type RouteEndpointPoint } from './components/CommandBar';
 import TripFlow, {
   type DisambiguationState,
@@ -17,26 +17,39 @@ import TripFlow, {
   type TripFsmState,
 } from './components/TripFlow';
 import LostFoundFlow, { type LostFoundState } from './components/LostFoundFlow';
-import StaffDashboard from './components/StaffDashboard';
-import AuthModal from './components/AuthModal';
+import StaffDashboard, { type StaffAuthSession } from './components/StaffDashboard';
+import AdminDashboard, { type AdminAuthSession } from './components/AdminDashboard';
+import AuthModal, { type UnifiedAuthResult } from './components/AuthModal';
 
-type ActiveTab = 'TRIP' | 'LOST_FOUND' | 'STAFF';
+type ActiveTab = 'TRIP' | 'LOST_FOUND' | 'STAFF' | 'ADMIN';
+
+const LANG_OPTIONS: { code: AppLang; label: string }[] = [
+  { code: 'en', label: 'EN' },
+  { code: 'mr', label: 'मराठी' },
+  { code: 'hi', label: 'हिं' },
+];
 
 export default function App() {
-  // Role & Auth state (supports 1-click Hackathon Judge Role Switcher + Supabase Auth)
-  const [role, setRole] = useState<UserRole>('commuter');
   const [activeTab, setActiveTab] = useState<ActiveTab>('TRIP');
+  const [lang, setLang] = useState<AppLang>('en');
+  const t = TRANSLATIONS[lang].nav;
+
+  // Auth sessions kept strictly in React memory (never persisted to browser storage)
   const [userProfile, setUserProfile] = useState({
     id: 'demo-commuter-01',
     email: 'commuter@punemetro.demo',
     fullName: 'Pune Commuter',
+    isAuthenticated: false,
   });
+  const [, setCommuterToken] = useState<string | null>(null);
+  const [staffAuth, setStaffAuth] = useState<StaffAuthSession | null>(null);
+  const [adminAuth, setAdminAuth] = useState<AdminAuthSession | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  // Google Maps Demo Key Quota Banner State (Tier 1 & Tier 2)
+  // Google Maps Demo Key Quota Banner State
   const [quotaExceeded, setQuotaExceeded] = useState(false);
 
-  // Trip FSM State (State A: IDLE -> State B: PREVIEW -> State C: ACTIVE_TICKET)
+  // Trip FSM State
   const [tripState, setTripState] = useState<TripFsmState>('IDLE');
   const [originStationId, setOriginStationId] = useState('vanaz');
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
@@ -47,31 +60,20 @@ export default function App() {
   const [webSources, setWebSources] = useState<Array<{ title: string; uri: string }>>([]);
   const [disambiguation, setDisambiguation] = useState<DisambiguationState | null>(null);
   const [passengerCount, setPassengerCount] = useState(1);
-  const [activeTicket, setActiveTicket] = useState<TicketRecord | null>(null);
-  const [recentTickets, setRecentTickets] = useState<TicketRecord[]>([]);
 
-  // Lost & Found FSM State (State 1: SEARCH -> State 2: SECURITY_GATE -> State 3: VERIFIED_PASS | State 4: NO_MATCH)
-  const [lostState, setLostState] = useState<LostFoundState>('SEARCH');
+  // Lost & Found FSM State (Privacy-first Station Directory + Online Pre-Claim -> Physical Station Verification)
+  const [lostState, setLostState] = useState<LostFoundState>('BROWSE');
   const [lostQuery, setLostQuery] = useState('');
-  const [matchedItem, setMatchedItem] = useState<FoundItemPublic | null>(null);
-  const [verifiedItem, setVerifiedItem] = useState<FoundItemPublic | null>(null);
+  const [lostItems, setLostItems] = useState<FoundItemPublic[]>([]);
+  const [selectedLostItem, setSelectedLostItem] = useState<FoundItemPublic | null>(null);
+  const [submittedClaim, setSubmittedClaim] = useState<LostClaimRequest | null>(null);
 
-  // Listen to Tier 1 Maps Quota events
+  // Listen to Maps Quota events
   useEffect(() => {
     const handler = () => setQuotaExceeded(true);
     window.addEventListener('gmp-quota-exceeded', handler);
     return () => window.removeEventListener('gmp-quota-exceeded', handler);
   }, []);
-
-  // Load recent tickets for current user
-  useEffect(() => {
-    fetch(`/api/tickets?userId=${encodeURIComponent(userProfile.id)}`)
-      .then((r) => r.json())
-      .then((d) => {
-        if (Array.isArray(d.tickets)) setRecentTickets(d.tickets);
-      })
-      .catch(() => {});
-  }, [userProfile.id]);
 
   // Sync Supabase Auth session when configured
   useEffect(() => {
@@ -82,6 +84,7 @@ export default function App() {
           id: data.user.id,
           email: data.user.email || '',
           fullName: (data.user.user_metadata?.full_name as string) || 'Commuter',
+          isAuthenticated: true,
         });
       }
     });
@@ -108,13 +111,57 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  const handleRoleSwitch = (nextRole: UserRole) => {
-    setRole(nextRole);
-    if (nextRole === 'staff') {
-      setActiveTab('STAFF');
-    } else if (activeTab === 'STAFF') {
-      setActiveTab('TRIP');
+  const handleGlobalSignOut = () => {
+    if (isSupabaseConfigured) {
+      signOutSupabase();
     }
+    setCommuterToken(null);
+    setStaffAuth(null);
+    setAdminAuth(null);
+    setUserProfile({
+      id: 'demo-commuter-01',
+      email: 'commuter@punemetro.demo',
+      fullName: 'Pune Commuter',
+      isAuthenticated: false,
+    });
+    setActiveTab((prev) => (prev === 'STAFF' || prev === 'ADMIN' ? 'TRIP' : prev));
+  };
+
+  const handleUnifiedAuthenticated = (user: UnifiedAuthResult) => {
+    if (user.role === 'admin' && user.token) {
+      setAdminAuth({
+        token: user.token,
+        user: {
+          id: user.id,
+          username: user.username || 'admin',
+          fullName: user.fullName,
+        },
+      });
+      setActiveTab('ADMIN');
+      return;
+    }
+
+    if (user.role === 'staff' && user.token) {
+      setStaffAuth({
+        token: user.token,
+        user: {
+          id: user.id,
+          username: user.username || 'staff',
+          fullName: user.fullName,
+          stationName: user.stationName || 'Civil Court',
+        },
+      });
+      setActiveTab('STAFF');
+      return;
+    }
+
+    setCommuterToken(user.token || null);
+    setUserProfile({
+      id: user.id,
+      email: user.email || '',
+      fullName: user.fullName,
+      isAuthenticated: true,
+    });
   };
 
   const handleOneShotCommand = (payload: CommandPayload) => {
@@ -134,7 +181,6 @@ export default function App() {
         pendingDestinationText: payload.pendingDestinationText,
       });
       setPreviewRoute(null);
-      setActiveTicket(null);
       setTripState('DISAMBIGUATE');
       return;
     }
@@ -149,7 +195,6 @@ export default function App() {
       setWebSources(payload.webSources ?? []);
       setDisambiguation(null);
       setPassengerCount(payload.passenger_count);
-      setActiveTicket(null);
       setTripState('PREVIEW');
       return;
     }
@@ -157,209 +202,214 @@ export default function App() {
     if (payload.action_type === 'LOST_SEARCH') {
       setActiveTab('LOST_FOUND');
       setLostQuery(payload.query);
-      if (payload.match) {
-        if (payload.match.status === 'VERIFIED' && payload.match.claim_otp) {
-          setVerifiedItem(payload.match);
-          setMatchedItem(null);
-          setLostState('VERIFIED_PASS');
-        } else {
-          setMatchedItem(payload.match);
-          setVerifiedItem(null);
-          setLostState('SECURITY_GATE');
-        }
-      } else {
-        setMatchedItem(null);
-        setVerifiedItem(null);
-        setLostState('NO_MATCH');
-      }
+      setLostItems(payload.items ?? (payload.match ? [payload.match] : []));
+      setSelectedLostItem(null);
+      setSubmittedClaim(null);
+      setLostState('BROWSE');
     }
   };
 
+  const activeAccountLabel = adminAuth
+    ? `${adminAuth.user.fullName} (Admin)`
+    : staffAuth
+      ? `${staffAuth.user.fullName} (Staff)`
+      : userProfile.isAuthenticated
+        ? userProfile.fullName
+        : null;
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      {/* Tier 2 Google Maps Platform Demo Key Quota Banner */}
-      {quotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+      {/* Unified Sticky Top Stack */}
+      <div className="sticky top-0 z-30">
+        {quotaExceeded && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2 text-xs md:text-sm text-center shadow-sm">
+            <span>
+              Google Maps Platform quota reached — using OpenStreetMap seamlessly. If you are the app owner, visit{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-amber-950 hover:text-amber-800"
+              >
+                maps developer site
+              </a>{' '}
+              for instructions to update your account.
+            </span>
+          </div>
+        )}
+
+        {/* 3-Zone Top Bar Contract (Deep Slate #0F172A) */}
+        <header className="bg-slate-900 text-white border-b border-slate-800">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+            {/* Zone 1: Single-line Wordmark */}
             <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
-
-      {/* 3-Zone Top Bar Contract (Deep Slate #0F172A) */}
-      <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line Wordmark */}
-          <a
-            href="#top"
-            onClick={(e) => {
-              e.preventDefault();
-              setRole('commuter');
-              setActiveTab('TRIP');
-              setTripState('IDLE');
-            }}
-            className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
-          >
-            MetroFlow Pune
-          </a>
-
-          {/* Zone 2: Concise Single-Line Navigation Links */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
-            <button
-              type="button"
-              onClick={() => {
-                if (role === 'staff') setRole('commuter');
+              href="#top"
+              onClick={(e) => {
+                e.preventDefault();
                 setActiveTab('TRIP');
+                setTripState('IDLE');
               }}
-              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === 'TRIP'
-                  ? 'border-violet-400 text-white'
-                  : 'border-transparent text-slate-300 hover:text-white'
-              }`}
+              className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
             >
-              Book & Route
-            </button>
+              {t.brand}
+            </a>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (role === 'staff') setRole('commuter');
-                setActiveTab('LOST_FOUND');
-              }}
-              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === 'LOST_FOUND'
-                  ? 'border-cyan-400 text-white'
-                  : 'border-transparent text-slate-300 hover:text-white'
-              }`}
-            >
-              Lost & Found
-            </button>
-
-            {role === 'staff' && (
+            {/* Zone 2: Concise Single-Line Portal & Feature Navigation */}
+            <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
               <button
                 type="button"
-                onClick={() => setActiveTab('STAFF')}
+                onClick={() => setActiveTab('TRIP')}
                 className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === 'STAFF'
+                  activeTab === 'TRIP'
                     ? 'border-violet-400 text-white'
                     : 'border-transparent text-slate-300 hover:text-white'
                 }`}
               >
-                Station Desk
+                {t.bookRoute}
               </button>
-            )}
-          </nav>
 
-          {/* Zone 3: 1-Click Judge Role Switcher + Account */}
-          <div className="flex items-center gap-3 shrink-0">
-            <div
-              className="flex items-center bg-slate-800 rounded-lg p-0.5 border border-slate-700"
-              role="group"
-              aria-label="Judge Role Switcher"
-            >
               <button
                 type="button"
-                onClick={() => handleRoleSwitch('commuter')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  role === 'commuter'
-                    ? 'bg-violet-600 text-white'
-                    : 'text-slate-300 hover:text-white'
+                onClick={() => setActiveTab('LOST_FOUND')}
+                className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'LOST_FOUND'
+                    ? 'border-cyan-400 text-white'
+                    : 'border-transparent text-slate-300 hover:text-white'
                 }`}
               >
-                Commuter
+                {t.lostFound}
               </button>
-              <button
-                type="button"
-                onClick={() => handleRoleSwitch('staff')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  role === 'staff'
-                    ? 'bg-cyan-500 text-slate-950 font-semibold'
-                    : 'text-slate-300 hover:text-white'
-                }`}
+
+              {staffAuth && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('STAFF')}
+                  className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                    activeTab === 'STAFF'
+                      ? 'border-cyan-400 text-white'
+                      : 'border-transparent text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {t.staffPortal}
+                </button>
+              )}
+
+              {adminAuth && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('ADMIN')}
+                  className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                    activeTab === 'ADMIN'
+                      ? 'border-violet-400 text-white'
+                      : 'border-transparent text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {t.adminPortal}
+                </button>
+              )}
+            </nav>
+
+            {/* Zone 3: Language Switcher + Unified Sign In */}
+            <div className="flex items-center gap-2 shrink-0">
+              <div
+                className="flex items-center bg-slate-800 border border-slate-700 rounded-lg p-0.5"
+                role="group"
+                aria-label="Language"
               >
-                Staff
-              </button>
+                <Globe className="w-3.5 h-3.5 text-slate-400 ml-1.5 mr-1 hidden sm:block" />
+                {LANG_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => setLang(opt.code)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      lang === opt.code
+                        ? 'bg-violet-600 text-white'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {activeAccountLabel ? (
+                <div className="flex items-center gap-1.5">
+                  <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 whitespace-nowrap max-w-[170px] truncate">
+                    <UserCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span className="truncate">{activeAccountLabel}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleGlobalSignOut}
+                    title={t.signOut}
+                    className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 whitespace-nowrap transition-colors"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{t.signOut}</span>
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <UserCheck className="w-3.5 h-3.5 text-cyan-400" />
+                  {t.signIn}
+                </button>
+              )}
             </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (isSupabaseConfigured && userProfile.email !== 'commuter@punemetro.demo') {
-                  signOutSupabase();
-                  setUserProfile({
-                    id: 'demo-commuter-01',
-                    email: 'commuter@punemetro.demo',
-                    fullName: 'Pune Commuter',
-                  });
-                } else {
-                  setAuthModalOpen(true);
-                }
-              }}
-              className="hidden sm:inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0 transition-colors"
-            >
-              <UserCheck className="w-3.5 h-3.5 text-cyan-400" />
-              {userProfile.fullName === 'Pune Commuter' ? 'Sign In' : userProfile.fullName}
-            </button>
           </div>
-        </div>
-      </header>
+        </header>
+      </div>
 
-      {/* Mobile Tab Switcher (kept inline below header to preserve 15% sticky budget) */}
-      <div className="md:hidden bg-white border-b border-slate-200 px-4 py-2 flex items-center gap-2">
+      {/* Mobile Tab Switcher */}
+      <div className="md:hidden bg-white border-b border-slate-200 px-3 py-2 flex items-center gap-1.5 overflow-x-auto">
         <button
           type="button"
-          onClick={() => {
-            if (role === 'staff') setRole('commuter');
-            setActiveTab('TRIP');
-          }}
-          className={`flex-1 min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-            activeTab === 'TRIP'
-              ? 'bg-violet-600 text-white'
-              : 'bg-slate-100 text-slate-700'
+          onClick={() => setActiveTab('TRIP')}
+          className={`flex-1 min-h-[38px] px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+            activeTab === 'TRIP' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700'
           }`}
         >
-          Book & Route
+          {t.bookRoute}
         </button>
         <button
           type="button"
-          onClick={() => {
-            if (role === 'staff') setRole('commuter');
-            setActiveTab('LOST_FOUND');
-          }}
-          className={`flex-1 min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-            activeTab === 'LOST_FOUND'
-              ? 'bg-cyan-600 text-white'
-              : 'bg-slate-100 text-slate-700'
+          onClick={() => setActiveTab('LOST_FOUND')}
+          className={`flex-1 min-h-[38px] px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+            activeTab === 'LOST_FOUND' ? 'bg-cyan-600 text-white' : 'bg-slate-100 text-slate-700'
           }`}
         >
-          Lost & Found
+          {t.lostFound}
         </button>
-        {role === 'staff' && (
+        {staffAuth && (
           <button
             type="button"
             onClick={() => setActiveTab('STAFF')}
-            className={`flex-1 min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-              activeTab === 'STAFF'
-                ? 'bg-slate-900 text-white'
-                : 'bg-slate-100 text-slate-700'
+            className={`flex-1 min-h-[38px] px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+              activeTab === 'STAFF' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
             }`}
           >
-            Station Desk
+            {t.staffShort}
+          </button>
+        )}
+        {adminAuth && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('ADMIN')}
+            className={`flex-1 min-h-[38px] px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+              activeTab === 'ADMIN' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
+            }`}
+          >
+            {t.adminShort}
           </button>
         )}
       </div>
 
       {/* Main Content */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-28">
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-32">
         <AnimatePresence mode="wait">
           {activeTab === 'TRIP' && (
             <motion.div
@@ -370,6 +420,7 @@ export default function App() {
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             >
               <TripFlow
+                lang={lang}
                 fsmState={tripState}
                 originStationId={originStationId}
                 userCoords={userCoords}
@@ -380,9 +431,6 @@ export default function App() {
                 webSources={webSources}
                 disambiguation={disambiguation}
                 passengerCount={passengerCount}
-                activeTicket={activeTicket}
-                recentTickets={recentTickets}
-                userId={userProfile.id}
                 quotaExceeded={quotaExceeded}
                 onQuotaExceeded={() => setQuotaExceeded(true)}
                 onOriginChange={setOriginStationId}
@@ -405,24 +453,14 @@ export default function App() {
                   setWebSources(sources ?? []);
                   setDisambiguation(null);
                   setPassengerCount(pax);
-                  setActiveTicket(null);
                   setTripState('PREVIEW');
                 }}
                 onEnterDisambiguate={(state) => {
                   setDisambiguation(state);
                   setPreviewRoute(null);
-                  setActiveTicket(null);
                   setTripState('DISAMBIGUATE');
                 }}
                 onPassengerCountChange={setPassengerCount}
-                onTicketIssued={(ticket) => {
-                  setActiveTicket(ticket);
-                  setRecentTickets((prev) => [
-                    ticket,
-                    ...prev.filter((t) => t.id !== ticket.id),
-                  ]);
-                  setTripState('ACTIVE_TICKET');
-                }}
                 onResetToIdle={() => {
                   setPreviewRoute(null);
                   setPreviewOriginLandmark(null);
@@ -430,7 +468,6 @@ export default function App() {
                   setUsedDefaultFallback(false);
                   setWebSources([]);
                   setDisambiguation(null);
-                  setActiveTicket(null);
                   setTripState('IDLE');
                 }}
               />
@@ -446,37 +483,32 @@ export default function App() {
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             >
               <LostFoundFlow
+                lang={lang}
                 fsmState={lostState}
                 lastQuery={lostQuery}
-                matchedItem={matchedItem}
-                verifiedItem={verifiedItem}
-                onSearchResult={(query, match) => {
+                items={lostItems}
+                selectedItem={selectedLostItem}
+                submittedClaim={submittedClaim}
+                onItemsLoaded={(query, items) => {
                   setLostQuery(query);
-                  if (match) {
-                    if (match.status === 'VERIFIED' && match.claim_otp) {
-                      setVerifiedItem(match);
-                      setMatchedItem(null);
-                      setLostState('VERIFIED_PASS');
-                    } else {
-                      setMatchedItem(match);
-                      setVerifiedItem(null);
-                      setLostState('SECURITY_GATE');
-                    }
-                  } else {
-                    setMatchedItem(null);
-                    setVerifiedItem(null);
-                    setLostState('NO_MATCH');
-                  }
+                  setLostItems(items);
                 }}
-                onVerified={(item) => {
-                  setVerifiedItem(item);
-                  setLostState('VERIFIED_PASS');
+                onSelectItemForClaim={(item) => {
+                  setSelectedLostItem(item);
+                  setLostState('CLAIM_FORM');
                 }}
-                onReset={() => {
-                  setLostQuery('');
-                  setMatchedItem(null);
-                  setVerifiedItem(null);
-                  setLostState('SEARCH');
+                onClaimSubmitted={(claim, updatedItem) => {
+                  setSubmittedClaim(claim);
+                  setSelectedLostItem(updatedItem);
+                  setLostItems((prev) =>
+                    prev.map((it) => (it.id === updatedItem.id ? updatedItem : it))
+                  );
+                  setLostState('CLAIM_PASS');
+                }}
+                onBackToList={() => {
+                  setSubmittedClaim(null);
+                  setSelectedLostItem(null);
+                  setLostState('BROWSE');
                 }}
               />
             </motion.div>
@@ -490,15 +522,39 @@ export default function App() {
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             >
-              <StaffDashboard staffId={userProfile.id} />
+              <StaffDashboard
+                staffAuth={staffAuth}
+                onStaffLogout={() => setStaffAuth(null)}
+                onOpenSignIn={() => setAuthModalOpen(true)}
+                onNavigateToAdmin={() => setActiveTab('ADMIN')}
+              />
+            </motion.div>
+          )}
+
+          {activeTab === 'ADMIN' && (
+            <motion.div
+              key="admin-portal"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <AdminDashboard
+                adminAuth={adminAuth}
+                onAdminAuthenticated={(session) => setAdminAuth(session)}
+                onAdminLogout={() => setAdminAuth(null)}
+                onOpenSignIn={() => setAuthModalOpen(true)}
+                onNavigateToStaffPortal={() => setActiveTab('STAFF')}
+              />
             </motion.div>
           )}
         </AnimatePresence>
       </main>
 
-      {/* One-Shot Floating Command Bar (Commuter Views) */}
-      {activeTab !== 'STAFF' && (
+      {/* One-Shot Floating Command Bar cleanly floating over Book & Route and Lost & Found */}
+      {(activeTab === 'TRIP' || activeTab === 'LOST_FOUND') && (
         <CommandBar
+          lang={lang}
           originStationId={originStationId}
           userCoords={userCoords}
           onUserCoordsDetected={(coords, nearestId) => {
@@ -512,8 +568,9 @@ export default function App() {
 
       <AuthModal
         isOpen={authModalOpen}
+        lang={lang}
         onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={(user) => setUserProfile(user)}
+        onAuthenticated={handleUnifiedAuthenticated}
       />
     </div>
   );

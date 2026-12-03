@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  BadgeCheck,
   Camera,
   CheckCircle2,
   KeyRound,
   Loader2,
+  LogOut,
   PackageCheck,
   ScanLine,
   Search,
@@ -12,8 +14,21 @@ import {
 import { PUNE_METRO_STATIONS } from '../data/puneMetro';
 import { uploadLostItemPhoto, type FoundItemStaff } from '../lib/supabase';
 
+export interface StaffAuthSession {
+  token: string;
+  user: {
+    id: string;
+    username: string;
+    fullName: string;
+    stationName: string;
+  };
+}
+
 interface StaffDashboardProps {
-  staffId: string;
+  staffAuth: StaffAuthSession | null;
+  onStaffLogout: () => void;
+  onOpenSignIn: () => void;
+  onNavigateToAdmin: () => void;
 }
 
 interface ExtractedDraft {
@@ -38,8 +53,14 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
-export default function StaffDashboard({ staffId }: StaffDashboardProps) {
-  const [stationName, setStationName] = useState('Civil Court');
+export default function StaffDashboard({
+  staffAuth,
+  onStaffLogout,
+  onOpenSignIn,
+  onNavigateToAdmin,
+}: StaffDashboardProps) {
+  // Staff Desk states
+  const [stationName, setStationName] = useState(staffAuth?.user.stationName || 'Civil Court');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [draft, setDraft] = useState<ExtractedDraft | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -48,19 +69,31 @@ export default function StaffDashboard({ staffId }: StaffDashboardProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [inventory, setInventory] = useState<FoundItemStaff[]>([]);
-  const [isLoadingInventory, setIsLoadingInventory] = useState(true);
+  const [isLoadingInventory, setIsLoadingInventory] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'UNCLAIMED' | 'VERIFIED' | 'CLAIMED'>('ALL');
   const [searchFilter, setSearchFilter] = useState('');
   const [otpInputs, setOtpInputs] = useState<Record<string, string>>({});
   const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [reviewingClaimId, setReviewingClaimId] = useState<string | null>(null);
   const [claimErrorById, setClaimErrorById] = useState<Record<string, string>>({});
 
-  const fetchInventory = async () => {
+  useEffect(() => {
+    if (staffAuth?.user.stationName) {
+      setStationName(staffAuth.user.stationName);
+    }
+  }, [staffAuth?.user.stationName]);
+
+  const fetchInventory = useCallback(async () => {
+    if (!staffAuth) return;
     setIsLoadingInventory(true);
     try {
       const res = await fetch('/api/staff/items', {
-        headers: { 'x-metro-role': 'staff' },
+        headers: { Authorization: `Bearer ${staffAuth.token}` },
       });
+      if (res.status === 401 || res.status === 403) {
+        onStaffLogout();
+        return;
+      }
       const data = await res.json();
       if (res.ok && Array.isArray(data.items)) {
         setInventory(data.items);
@@ -70,11 +103,53 @@ export default function StaffDashboard({ staffId }: StaffDashboardProps) {
     } finally {
       setIsLoadingInventory(false);
     }
-  };
+  }, [staffAuth, onStaffLogout]);
 
   useEffect(() => {
-    fetchInventory();
-  }, []);
+    if (staffAuth) {
+      fetchInventory();
+    } else {
+      setInventory([]);
+    }
+  }, [staffAuth, fetchInventory]);
+
+  if (!staffAuth) {
+    return (
+      <section className="max-w-md mx-auto bg-white rounded-2xl border border-slate-200 p-6 sm:p-7 shadow-sm space-y-5">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-cyan-600 text-white flex items-center justify-center shrink-0">
+            <BadgeCheck className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-xs font-medium text-cyan-700">Station Officer Portal</p>
+            <h2 className="text-xl font-bold text-slate-900">Station Staff Desk</h2>
+            <p className="text-xs text-slate-500 mt-1">
+              Use your Staff username &amp; password inside the unified Sign In window to manage found items, online claims, and physical station releases.
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenSignIn}
+          className="w-full min-h-[46px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+        >
+          Sign In with Staff Username
+        </button>
+
+        <div className="pt-3 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between gap-2">
+          <span>Need a staff login created?</span>
+          <button
+            type="button"
+            onClick={onNavigateToAdmin}
+            className="font-semibold text-violet-700 hover:underline whitespace-nowrap"
+          >
+            Open Admin Portal
+          </button>
+        </div>
+      </section>
+    );
+  }
 
   const handlePhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -96,7 +171,7 @@ export default function StaffDashboard({ staffId }: StaffDashboardProps) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-metro-role': 'staff',
+          Authorization: `Bearer ${staffAuth.token}`,
         },
         body: JSON.stringify({
           imageBase64,
@@ -104,6 +179,10 @@ export default function StaffDashboard({ staffId }: StaffDashboardProps) {
           stationName,
         }),
       });
+      if (res.status === 401 || res.status === 403) {
+        onStaffLogout();
+        return;
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Could not extract item attributes.');
       setDraft(data.extracted);
@@ -124,20 +203,23 @@ export default function StaffDashboard({ staffId }: StaffDashboardProps) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-metro-role': 'staff',
+          Authorization: `Bearer ${staffAuth.token}`,
         },
         body: JSON.stringify({
-          staff_id: staffId,
           image_url: previewUrl,
           station_name: stationName,
           ...draft,
         }),
       });
+      if (res.status === 401 || res.status === 403) {
+        onStaffLogout();
+        return;
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to save item.');
       setInventory((prev) => [data.item, ...prev]);
       setSaveSuccessMsg(
-        `Logged ${draft.primary_color} ${draft.category} at ${stationName} (OTP: ${data.item.claim_otp}).`
+        `Logged ${draft.primary_color} ${draft.category} at ${stationName}.`
       );
       setDraft(null);
       setPreviewUrl(null);
@@ -148,9 +230,9 @@ export default function StaffDashboard({ staffId }: StaffDashboardProps) {
     }
   };
 
-  const handleClaimWithOtp = async (itemId: string) => {
+  const handleClaimWithOtp = async (itemId: string, directPhysicalCheck = false) => {
     const otp = (otpInputs[itemId] || '').trim();
-    if (!otp) return;
+    if (!directPhysicalCheck && !otp) return;
     setClaimingId(itemId);
     setClaimErrorById((prev) => ({ ...prev, [itemId]: '' }));
 
@@ -159,21 +241,56 @@ export default function StaffDashboard({ staffId }: StaffDashboardProps) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-metro-role': 'staff',
+          Authorization: `Bearer ${staffAuth.token}`,
         },
-        body: JSON.stringify({ itemId, otp }),
+        body: JSON.stringify({ itemId, otp, directPhysicalCheck }),
       });
+      if (res.status === 401 || res.status === 403) {
+        onStaffLogout();
+        return;
+      }
       const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Invalid OTP.');
-      setInventory((prev) => prev.map((it) => (it.id === itemId ? data.item : it)));
+      if (!res.ok) throw new Error(data?.error || 'Could not release item.');
+      setInventory((prev) => prev.map((it) => (it.id === itemId && data.item ? data.item : it)));
       setOtpInputs((prev) => ({ ...prev, [itemId]: '' }));
     } catch (err: any) {
       setClaimErrorById((prev) => ({
         ...prev,
-        [itemId]: err?.message || 'Invalid 4-digit OTP.',
+        [itemId]: err?.message || 'Could not release item.',
       }));
     } finally {
       setClaimingId(null);
+    }
+  };
+
+  const handleReviewClaim = async (claimId: string, itemId: string, decision: 'APPROVED' | 'REJECTED') => {
+    setReviewingClaimId(claimId);
+    setClaimErrorById((prev) => ({ ...prev, [itemId]: '' }));
+    try {
+      const res = await fetch('/api/staff/claim-review', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${staffAuth.token}`,
+        },
+        body: JSON.stringify({ claimId, decision }),
+      });
+      if (res.status === 401 || res.status === 403) {
+        onStaffLogout();
+        return;
+      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Could not update claim status.');
+      if (data.item) {
+        setInventory((prev) => prev.map((it) => (it.id === itemId ? data.item : it)));
+      }
+    } catch (err: any) {
+      setClaimErrorById((prev) => ({
+        ...prev,
+        [itemId]: err?.message || 'Claim review failed.',
+      }));
+    } finally {
+      setReviewingClaimId(null);
     }
   };
 
@@ -193,6 +310,31 @@ export default function StaffDashboard({ staffId }: StaffDashboardProps) {
 
   return (
     <div className="space-y-8">
+      {/* Logged-in Staff Officer Bar */}
+      <section className="bg-white rounded-2xl border border-slate-200 px-5 py-4 shadow-sm flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-cyan-600 text-white flex items-center justify-center shrink-0">
+            <BadgeCheck className="w-4 h-4" />
+          </div>
+          <div>
+            <p className="text-xs text-slate-500">
+              Station Officer · <span className="font-mono">@{staffAuth.user.username}</span> ·{' '}
+              {staffAuth.user.stationName}
+            </p>
+            <p className="text-sm font-bold text-slate-900">{staffAuth.user.fullName}</p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onStaffLogout}
+          className="min-h-[38px] px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          Sign Out
+        </button>
+      </section>
+
       {/* 1-Snap Photo Logger */}
       <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100">
@@ -395,92 +537,175 @@ export default function StaffDashboard({ staffId }: StaffDashboardProps) {
           </div>
         ) : (
           <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
-            {filteredInventory.map((item) => (
-              <div
-                key={item.id}
-                className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
-              >
-                <div className="flex items-start gap-4 min-w-0">
-                  <img
-                    src={item.image_url}
-                    alt={`${item.primary_color} ${item.category}`}
-                    referrerPolicy="no-referrer"
-                    className="w-20 h-16 rounded-lg object-cover border border-slate-200 shrink-0 bg-slate-100"
-                  />
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-semibold text-slate-900 text-sm">
-                        {item.primary_color} {item.category}
-                      </span>
-                      <span className="text-slate-400" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className="text-slate-600 font-medium">{item.station_name}</span>
-                      <span className="text-slate-400" aria-hidden="true">
-                        ·
-                      </span>
-                      <span
-                        className={`font-semibold ${
-                          item.status === 'CLAIMED'
-                            ? 'text-slate-500'
-                            : item.status === 'VERIFIED'
-                              ? 'text-emerald-700'
-                              : 'text-amber-700'
-                        }`}
-                      >
-                        {item.status}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-600">{item.public_summary}</p>
-                    <p className="text-xs text-slate-500">
-                      Secret check: <span className="text-slate-800">{item.secret_verification_detail}</span>
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-col items-start md:items-end gap-1.5 shrink-0">
-                  {item.status === 'CLAIMED' ? (
-                    <span className="text-xs font-medium text-emerald-700 flex items-center gap-1.5">
-                      <CheckCircle2 className="w-4 h-4" />
-                      Released to Owner
-                    </span>
-                  ) : (
-                    <div className="flex items-center gap-2">
-                      <div className="relative">
-                        <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="text"
-                          maxLength={4}
-                          value={otpInputs[item.id] || ''}
-                          onChange={(e) =>
-                            setOtpInputs((prev) => ({
-                              ...prev,
-                              [item.id]: e.target.value.replace(/\D/g, ''),
-                            }))
-                          }
-                          placeholder="4-digit OTP"
-                          className="w-32 min-h-[40px] pl-8 pr-2.5 rounded-lg border border-slate-200 font-mono text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-violet-600"
-                        />
+            {filteredInventory.map((item) => {
+              const claims = item.claims || [];
+              return (
+                <div
+                  key={item.id}
+                  className="p-4 space-y-3 hover:bg-slate-50/70 transition-colors"
+                >
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="flex items-start gap-4 min-w-0">
+                      <img
+                        src={item.image_url}
+                        alt={`${item.primary_color} ${item.category}`}
+                        referrerPolicy="no-referrer"
+                        className="w-20 h-16 rounded-lg object-cover border border-slate-200 shrink-0 bg-slate-100"
+                      />
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-semibold text-slate-900 text-sm">
+                            {item.primary_color} {item.category}
+                          </span>
+                          <span className="text-slate-400" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-slate-600 font-medium">{item.station_name}</span>
+                          <span className="text-slate-400" aria-hidden="true">
+                            ·
+                          </span>
+                          <span
+                            className={`font-semibold ${
+                              item.status === 'CLAIMED'
+                                ? 'text-slate-500'
+                                : item.status === 'VERIFIED'
+                                  ? 'text-emerald-700'
+                                  : 'text-amber-700'
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600">{item.public_summary}</p>
+                        <p className="text-xs text-slate-500">
+                          Secret check:{' '}
+                          <span className="text-slate-800">{item.secret_verification_detail}</span>
+                        </p>
                       </div>
-                      <button
-                        type="button"
-                        disabled={claimingId === item.id || (otpInputs[item.id] || '').length !== 4}
-                        onClick={() => handleClaimWithOtp(item.id)}
-                        className="min-h-[40px] px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap transition-colors"
-                      >
-                        {claimingId === item.id ? 'Checking…' : 'Mark Claimed'}
-                      </button>
+                    </div>
+
+                    <div className="flex flex-col items-start md:items-end gap-2 shrink-0">
+                      {item.status === 'CLAIMED' ? (
+                        <span className="text-xs font-medium text-emerald-700 flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4" />
+                          Verified &amp; Released at Station
+                        </span>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="relative">
+                            <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="text"
+                              maxLength={4}
+                              value={otpInputs[item.id] || ''}
+                              onChange={(e) =>
+                                setOtpInputs((prev) => ({
+                                  ...prev,
+                                  [item.id]: e.target.value.replace(/\D/g, ''),
+                                }))
+                              }
+                              placeholder="4-digit OTP"
+                              className="w-28 min-h-[38px] pl-8 pr-2 rounded-lg border border-slate-200 font-mono text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-violet-600"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            disabled={claimingId === item.id || (otpInputs[item.id] || '').length !== 4}
+                            onClick={() => handleClaimWithOtp(item.id, false)}
+                            className="min-h-[38px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap transition-colors"
+                          >
+                            {claimingId === item.id ? 'Checking…' : 'OTP Release'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={claimingId === item.id}
+                            onClick={() => handleClaimWithOtp(item.id, true)}
+                            className="min-h-[38px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap transition-colors"
+                          >
+                            Physical ID Verified
+                          </button>
+                        </div>
+                      )}
+                      {claimErrorById[item.id] && (
+                        <span className="text-[11px] text-red-700">{claimErrorById[item.id]}</span>
+                      )}
+                      <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+                        Station Ref OTP: {item.claim_otp}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Incoming Online Claims Queue for Physical Verification */}
+                  {claims.length > 0 && (
+                    <div className="pt-3 border-t border-slate-100 space-y-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                        Online Claim Requests ({claims.length})
+                      </p>
+                      <div className="space-y-2">
+                        {claims.map((claim) => (
+                          <div
+                            key={claim.id}
+                            className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2 text-xs">
+                                <span className="font-mono font-bold text-violet-700">
+                                  {claim.reference_code}
+                                </span>
+                                <span className="font-semibold text-slate-900">
+                                  {claim.claimant_name}
+                                </span>
+                                <span className="text-slate-500 font-mono">
+                                  {claim.claimant_phone}
+                                </span>
+                                <span
+                                  className={`text-[11px] font-semibold ${
+                                    claim.status === 'APPROVED'
+                                      ? 'text-emerald-700'
+                                      : claim.status === 'REJECTED'
+                                        ? 'text-red-700'
+                                        : 'text-amber-700'
+                                  }`}
+                                >
+                                  {claim.status}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-700">
+                                Submitted detail:{' '}
+                                <span className="font-medium text-slate-900">
+                                  “{claim.submitted_detail}”
+                                </span>
+                              </p>
+                            </div>
+
+                            {claim.status === 'PENDING_STAFF' && item.status !== 'CLAIMED' && (
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={reviewingClaimId === claim.id}
+                                  onClick={() => handleReviewClaim(claim.id, item.id, 'APPROVED')}
+                                  className="min-h-[34px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap transition-colors"
+                                >
+                                  Verify &amp; Release Item
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={reviewingClaimId === claim.id}
+                                  onClick={() => handleReviewClaim(claim.id, item.id, 'REJECTED')}
+                                  className="min-h-[34px] px-3 rounded-lg border border-red-200 bg-white hover:bg-red-50 disabled:opacity-50 text-red-700 text-xs font-semibold whitespace-nowrap transition-colors"
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
-                  {claimErrorById[item.id] && (
-                    <span className="text-[11px] text-red-700">{claimErrorById[item.id]}</span>
-                  )}
-                  <span className="text-[11px] text-slate-400 font-mono tabular-nums">
-                    Desk OTP: {item.claim_otp}
-                  </span>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

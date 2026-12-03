@@ -1,0 +1,122 @@
+{
+  "tickets": [
+    {
+      "user_id": "demo-commuter-01",
+      "source_station": "PMC Bhavan",
+      "destination_station": "Ramwadi",
+      "destination_landmark": null,
+      "interchange_station": null,
+      "passenger_count": 1,
+      "total_fare": 25,
+      "qr_token": "MFP-MX759EY3-W715V",
+      "status": "ACTIVE",
+      "id": "tkt-1796277528305-3kdhm",
+      "created_at": "2026-12-03T05:58:48.305Z"
+    }
+  ],
+  "found_items": [
+    {
+      "id": "item-wildcraft-01",
+      "staff_id": "staff-demo-01",
+      "image_url": "/src/assets/images/lost_blue_backpack_1796276077641.jpg",
+      "station_name": "Civil Court",
+      "category": "Backpack",
+      "primary_color": "Navy Blue",
+      "public_summary": "Navy blue Wildcraft commuter backpack found on Platform 2 bench.",
+      "secret_verification_detail": "Red metal bicycle keychain clipped to the front zipper",
+      "verification_question": "What keychain is attached to the front zipper?",
+      "search_tags": [
+        "bag",
+        "backpack",
+        "wildcraft",
+        "blue",
+        "navy",
+        "school bag",
+        "laptop bag",
+        "ruksak"
+      ],
+      "status": "UNCLAIMED",
+      "claim_otp": "4829",
+      "counter_location": "Civil Court Concourse · Lost & Found Desk B",
+      "created_at": "2026-12-03T04:04:43.039Z"
+    },
+    {
+      "id": "item-wallet-02",
+      "staff_id": "staff-demo-01",
+      "image_url": "/src/assets/images/lost_black_wallet_1796276077531.jpg",
+      "station_name": "Deccan Gymkhana",
+      "category": "Wallet",
+      "primary_color": "Black",
+      "public_summary": "Black bifold leather wallet turned in near AFC Exit Gate 1.",
+      "secret_verification_detail": "Yellow sticky note reading Grocery List tucked inside the front card slot",
+      "verification_question": "What colored note or paper is tucked inside the outer card slot?",
+      "search_tags": [
+        "wallet",
+        "purse",
+        "black",
+        "leather",
+        "bifold",
+        "batwa",
+        "paise"
+      ],
+      "status": "UNCLAIMED",
+      "claim_otp": "7314",
+      "counter_location": "Deccan Gymkhana · Station Master Counter",
+      "created_at": "2026-12-03T02:39:43.040Z"
+    },
+    {
+      "id": "item-earbuds-03",
+      "staff_id": "staff-demo-01",
+      "image_url": "/src/assets/images/lost_earbuds_case_1796276079023.jpg",
+      "station_name": "PMC Bhavan",
+      "category": "Electronics",
+      "primary_color": "Orange & White",
+      "public_summary": "Wireless earbuds charging case in protective silicone sleeve found on Aqua Line train.",
+      "secret_verification_detail": "Bright orange Soundcore silicone sleeve with a small metal carabiner clip",
+      "verification_question": "What color is the silicone protective sleeve on the earbuds case?",
+      "search_tags": [
+        "earbuds",
+        "airpods",
+        "soundcore",
+        "headphones",
+        "orange",
+        "white",
+        "case",
+        "earphones"
+      ],
+      "status": "UNCLAIMED",
+      "claim_otp": "5902",
+      "counter_location": "PMC Bhavan · Customer Care Desk 1",
+      "created_at": "2026-12-03T01:39:43.040Z"
+    },
+    {
+      "id": "item-bottle-04",
+      "staff_id": "staff-demo-01",
+      "image_url": "/src/assets/images/lost_steel_bottle_1796276078971.jpg",
+      "station_name": "Vanaz",
+      "category": "Water Bottle",
+      "primary_color": "Silver",
+      "public_summary": "Insulated brushed stainless steel water bottle with black cap left near Ticket Counter.",
+      "secret_verification_detail": "Circular blue mountain and crescent moon sticker near the base",
+      "verification_question": "What sticker is placed near the bottom of the bottle?",
+      "search_tags": [
+        "bottle",
+        "water bottle",
+        "flask",
+        "steel",
+        "silver",
+        "thermos",
+        "paani"
+      ],
+      "status": "UNCLAIMED",
+      "claim_otp": "1648",
+      "counter_location": "Vanaz · Concourse Helpdesk",
+      "created_at": "2026-12-03T00:19:43.040Z"
+    }
+  ],
+  "claim_requests": [],
+  "lost_alerts": [],
+  "admin_account": null,
+  "staff_users": [],
+  "commuter_users": []
+}

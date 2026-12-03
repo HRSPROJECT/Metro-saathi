@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-export type UserRole = 'commuter' | 'staff';
+export type UserRole = 'commuter' | 'staff' | 'admin';
 export type PreferredLang = 'en' | 'hi' | 'mr';
 
 export interface ProfileRecord {
@@ -25,27 +25,38 @@ export interface TicketRecord {
   created_at: string;
 }
 
+export interface LostClaimRequest {
+  id: string;
+  item_id: string;
+  claimant_name: string;
+  claimant_phone: string;
+  submitted_detail: string;
+  reference_code: string;
+  status: 'PENDING_STAFF' | 'APPROVED' | 'REJECTED';
+  staff_note?: string;
+  created_at: string;
+}
+
 export interface FoundItemPublic {
   id: string;
   station_name: string;
   category: string;
   primary_color: string;
   public_summary: string;
-  verification_question: string;
   search_tags: string[];
   status: 'UNCLAIMED' | 'VERIFIED' | 'CLAIMED';
   created_at: string;
-  /** Revealed only after verification or in Staff Desk */
-  image_url?: string;
-  claim_otp?: string;
-  counter_location?: string;
+  counter_location: string;
+  pending_claims_count?: number;
 }
 
 export interface FoundItemStaff extends FoundItemPublic {
   staff_id: string;
   image_url: string;
   secret_verification_detail: string;
+  verification_question?: string;
   claim_otp: string;
+  claims?: LostClaimRequest[];
 }
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
@@ -64,7 +75,7 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
 
 export async function signInWithEmail(email: string, password: string) {
   if (!supabase) {
-    throw new Error('Supabase client is not configured; using instant demo mode.');
+    throw new Error('Supabase client is not configured.');
   }
   const { data, error } = await supabase.auth.signInWithPassword({ email, password });
   if (error) throw error;
@@ -73,24 +84,12 @@ export async function signInWithEmail(email: string, password: string) {
 
 export async function signUpWithEmail(email: string, password: string, fullName: string) {
   if (!supabase) {
-    throw new Error('Supabase client is not configured; using instant demo mode.');
+    throw new Error('Supabase client is not configured.');
   }
   const { data, error } = await supabase.auth.signUp({
     email,
     password,
     options: { data: { full_name: fullName } },
-  });
-  if (error) throw error;
-  return data;
-}
-
-export async function signInWithGoogle() {
-  if (!supabase) {
-    throw new Error('Supabase client is not configured; using instant demo mode.');
-  }
-  const { data, error } = await supabase.auth.signInWithOAuth({
-    provider: 'google',
-    options: { redirectTo: window.location.origin },
   });
   if (error) throw error;
   return data;

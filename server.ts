@@ -18,16 +18,34 @@ import {
   type GeocodeMatchResult,
 } from './server/geocode.ts';
 import {
+  extractBearerToken,
+  requireRole,
+  signAuthToken,
+  verifyAuthToken,
+  type AuthenticatedRequest,
+} from './server/auth.ts';
+import {
+  authenticateAdmin,
+  authenticateCommuterUser,
+  authenticateStaff,
+  claimInitialAdmin,
   createFoundItemRecord,
+  createLostClaimRequest,
+  createStaffUser,
   createTicketRecord,
+  deleteStaffUser,
+  getAdminBootstrapStatus,
   getFoundItemById,
   listAllFoundItemsStaff,
+  listPublicFoundItems,
+  listStaffUsersPublic,
   listTicketsForUser,
-  listUnclaimedFoundItems,
+  registerCommuterUser,
+  reviewLostClaimRequest,
   sanitizeFoundItemForCommuter,
   saveLostAlert,
-  scoreItemMatch,
   updateFoundItemStatus,
+  updateStaffUser,
 } from './server/store.ts';
 
 dotenv.config();
@@ -94,6 +112,364 @@ async function startServer() {
   // Health endpoint
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'MetroFlow Pune API' });
+  });
+
+  // 0. Authentication & Single-Admin / Staff RBAC Endpoints
+  app.get('/api/auth/status', (_req, res) => {
+    const status = getAdminBootstrapStatus();
+    const supabaseConfigured = Boolean(
+      process.env.VITE_SUPABASE_URL &&
+        process.env.VITE_SUPABASE_ANON_KEY &&
+        process.env.VITE_SUPABASE_URL.startsWith('http')
+    );
+    res.json({
+      adminClaimed: status.adminClaimed,
+      usingEnvAdminPasscode: status.usingEnvAdminPasscode,
+      adminUsernameHint: status.adminUsername,
+      supabaseConfigured,
+    });
+  });
+
+  app.post('/api/auth/admin/claim', (req, res) => {
+    try {
+      const { username, password, fullName } = req.body ?? {};
+      const admin = claimInitialAdmin({
+        username: String(username || ''),
+        password: String(password || ''),
+        fullName: fullName ? String(fullName) : undefined,
+      });
+      const token = signAuthToken({
+        sub: admin.id,
+        username: admin.username,
+        fullName: admin.fullName,
+        role: 'admin',
+      });
+      res.status(201).json({
+        token,
+        user: {
+          id: admin.id,
+          username: admin.username,
+          fullName: admin.fullName,
+          role: 'admin',
+        },
+      });
+    } catch (err: any) {
+      const msg = String(err?.message || 'Unable to initialize admin account.');
+      if (msg.startsWith('CONFLICT:')) {
+        res.status(409).json({ error: msg.slice('CONFLICT:'.length) });
+        return;
+      }
+      if (msg.startsWith('VALIDATION:')) {
+        res.status(400).json({ error: msg.slice('VALIDATION:'.length) });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to initialize admin account.' });
+    }
+  });
+
+  app.post('/api/auth/admin/login', (req, res) => {
+    const { username, password } = req.body ?? {};
+    if (!username || !password) {
+      res.status(400).json({ error: 'Admin username and password are required.' });
+      return;
+    }
+    const status = getAdminBootstrapStatus();
+    if (!status.adminClaimed) {
+      res.status(409).json({ error: 'Admin account has not been initialized yet.' });
+      return;
+    }
+    const admin = authenticateAdmin(String(username), String(password));
+    if (!admin) {
+      res.status(401).json({ error: 'Invalid admin username or password.' });
+      return;
+    }
+    const token = signAuthToken({
+      sub: admin.id,
+      username: admin.username,
+      fullName: admin.fullName,
+      role: 'admin',
+    });
+    res.json({
+      token,
+      user: {
+        id: admin.id,
+        username: admin.username,
+        fullName: admin.fullName,
+        role: 'admin',
+      },
+    });
+  });
+
+  app.post('/api/auth/staff/login', (req, res) => {
+    const { username, password } = req.body ?? {};
+    if (!username || !password) {
+      res.status(400).json({ error: 'Staff username and password are required.' });
+      return;
+    }
+    const result = authenticateStaff(String(username), String(password));
+    if (result.disabled) {
+      res.status(403).json({ error: 'This staff account has been disabled by the administrator.' });
+      return;
+    }
+    if (!result.staff) {
+      res.status(401).json({ error: 'Invalid staff username or password.' });
+      return;
+    }
+    const token = signAuthToken({
+      sub: result.staff.id,
+      username: result.staff.username,
+      fullName: result.staff.fullName,
+      stationName: result.staff.stationName,
+      role: 'staff',
+    });
+    res.json({
+      token,
+      user: {
+        id: result.staff.id,
+        username: result.staff.username,
+        fullName: result.staff.fullName,
+        stationName: result.staff.stationName,
+        role: 'staff',
+      },
+    });
+  });
+
+  app.post('/api/auth/commuter/signup', (req, res) => {
+    try {
+      const { email, password, fullName } = req.body ?? {};
+      const user = registerCommuterUser({
+        email: String(email || ''),
+        password: String(password || ''),
+        fullName: String(fullName || ''),
+      });
+      const token = signAuthToken({
+        sub: user.id,
+        username: user.email,
+        fullName: user.fullName,
+        role: 'commuter',
+      });
+      res.status(201).json({
+        token,
+        user: {
+          id: user.id,
+          email: user.email,
+          fullName: user.fullName,
+          role: 'commuter',
+        },
+      });
+    } catch (err: any) {
+      const msg = String(err?.message || 'Unable to create commuter account.');
+      if (msg.startsWith('CONFLICT:')) {
+        res.status(409).json({ error: msg.slice('CONFLICT:'.length) });
+        return;
+      }
+      if (msg.startsWith('VALIDATION:')) {
+        res.status(400).json({ error: msg.slice('VALIDATION:'.length) });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to create commuter account.' });
+    }
+  });
+
+  app.post('/api/auth/commuter/login', (req, res) => {
+    const { email, password } = req.body ?? {};
+    if (!email || !password) {
+      res.status(400).json({ error: 'Email and password are required.' });
+      return;
+    }
+    const user = authenticateCommuterUser(String(email), String(password));
+    if (!user) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+    const token = signAuthToken({
+      sub: user.id,
+      username: user.email,
+      fullName: user.fullName,
+      role: 'commuter',
+    });
+    res.json({
+      token,
+      user: {
+        id: user.id,
+        email: user.email,
+        fullName: user.fullName,
+        role: 'commuter',
+      },
+    });
+  });
+
+  // Unified Sign-In (Email or Staff/Admin Username -> Commuter, Staff, or Admin)
+  app.post('/api/auth/login', (req, res) => {
+    const rawIdentifier = req.body?.identifier ?? req.body?.email ?? req.body?.username;
+    const password = String(req.body?.password ?? '');
+    const identifier = String(rawIdentifier ?? '').trim();
+
+    if (!identifier || !password) {
+      res.status(400).json({ error: 'Email or username and password are required.' });
+      return;
+    }
+
+    // 1. Check Single Admin credentials
+    const admin = authenticateAdmin(identifier, password);
+    if (admin) {
+      const token = signAuthToken({
+        sub: admin.id,
+        username: admin.username,
+        fullName: admin.fullName,
+        role: 'admin',
+      });
+      res.json({
+        token,
+        user: {
+          id: admin.id,
+          username: admin.username,
+          fullName: admin.fullName,
+          role: 'admin',
+        },
+      });
+      return;
+    }
+
+    // 2. Check Station Staff credentials
+    const staffResult = authenticateStaff(identifier, password);
+    if (staffResult.disabled) {
+      res.status(403).json({
+        error: 'This staff account has been disabled by the administrator.',
+      });
+      return;
+    }
+    if (staffResult.staff) {
+      const token = signAuthToken({
+        sub: staffResult.staff.id,
+        username: staffResult.staff.username,
+        fullName: staffResult.staff.fullName,
+        stationName: staffResult.staff.stationName,
+        role: 'staff',
+      });
+      res.json({
+        token,
+        user: {
+          id: staffResult.staff.id,
+          username: staffResult.staff.username,
+          fullName: staffResult.staff.fullName,
+          stationName: staffResult.staff.stationName,
+          role: 'staff',
+        },
+      });
+      return;
+    }
+
+    // 3. Check Commuter email credentials
+    if (identifier.includes('@')) {
+      const commuter = authenticateCommuterUser(identifier, password);
+      if (commuter) {
+        const token = signAuthToken({
+          sub: commuter.id,
+          username: commuter.email,
+          fullName: commuter.fullName,
+          role: 'commuter',
+        });
+        res.json({
+          token,
+          user: {
+            id: commuter.id,
+            email: commuter.email,
+            fullName: commuter.fullName,
+            role: 'commuter',
+          },
+        });
+        return;
+      }
+    }
+
+    res.status(401).json({ error: 'Invalid email/username or password.' });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({ error: 'Not authenticated.' });
+      return;
+    }
+    const claims = verifyAuthToken(token);
+    if (!claims) {
+      res.status(401).json({ error: 'Session expired or invalid.' });
+      return;
+    }
+    res.json({
+      user: {
+        id: claims.sub,
+        username: claims.username,
+        fullName: claims.fullName,
+        role: claims.role,
+        stationName: claims.stationName,
+      },
+    });
+  });
+
+  // Admin Portal: Dynamic Staff Account Management (Single-Admin Only)
+  app.get('/api/admin/staff', requireRole(['admin']), (_req, res) => {
+    res.json({ staff: listStaffUsersPublic() });
+  });
+
+  app.post('/api/admin/staff', requireRole(['admin']), (req, res) => {
+    try {
+      const { username, password, fullName, stationName } = req.body ?? {};
+      const staff = createStaffUser({
+        username: String(username || ''),
+        password: String(password || ''),
+        fullName: String(fullName || ''),
+        stationName: String(stationName || ''),
+      });
+      res.status(201).json({ staff });
+    } catch (err: any) {
+      const msg = String(err?.message || 'Unable to create staff account.');
+      if (msg.startsWith('CONFLICT:')) {
+        res.status(409).json({ error: msg.slice('CONFLICT:'.length) });
+        return;
+      }
+      if (msg.startsWith('VALIDATION:')) {
+        res.status(400).json({ error: msg.slice('VALIDATION:'.length) });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to create staff account.' });
+    }
+  });
+
+  app.patch('/api/admin/staff/:id', requireRole(['admin']), (req, res) => {
+    try {
+      const id = String(req.params.id || '');
+      const { active, stationName, fullName, password } = req.body ?? {};
+      const updated = updateStaffUser(id, {
+        active: typeof active === 'boolean' ? active : undefined,
+        stationName: typeof stationName === 'string' ? stationName : undefined,
+        fullName: typeof fullName === 'string' ? fullName : undefined,
+        password: typeof password === 'string' ? password : undefined,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Staff account not found.' });
+        return;
+      }
+      res.json({ staff: updated });
+    } catch (err: any) {
+      const msg = String(err?.message || 'Unable to update staff account.');
+      if (msg.startsWith('VALIDATION:')) {
+        res.status(400).json({ error: msg.slice('VALIDATION:'.length) });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to update staff account.' });
+    }
+  });
+
+  app.delete('/api/admin/staff/:id', requireRole(['admin']), (req, res) => {
+    const id = String(req.params.id || '');
+    const removed = deleteStaffUser(id);
+    if (!removed) {
+      res.status(404).json({ error: 'Staff account not found.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   // 1. One-Shot Command Parser (Audio or Text -> Deterministic Action JSON)
@@ -218,19 +594,14 @@ async function startServer() {
 
       if (intent.action_type === 'LOST_SEARCH') {
         const query = intent.lost_item_query || intent.transcript || '';
-        const items = await listUnclaimedFoundItems();
-        const scored = items
-          .map((item) => ({ item, score: scoreItemMatch(query, item) }))
-          .filter((entry) => entry.score > 0)
-          .sort((a, b) => b.score - a.score);
-
-        const best = scored[0]?.item ?? null;
+        const items = await listPublicFoundItems(query);
         res.json({
           action_type: 'LOST_SEARCH',
           transcript: intent.transcript,
           language_detected: intent.language_detected,
           query,
-          match: best ? sanitizeFoundItemForCommuter(best, best.status === 'VERIFIED') : null,
+          items,
+          match: items[0] ?? null,
         });
         return;
       }
@@ -430,27 +801,60 @@ async function startServer() {
     }
   });
 
-  // 4. Lost & Found Deterministic Commuter Endpoints
+  // 4. Lost & Found Commuter Endpoints (Station-location only; photo & secret stay with Staff)
+  app.get('/api/lost-found/items', async (req, res) => {
+    try {
+      const query = String(req.query.q || '').trim();
+      const items = await listPublicFoundItems(query);
+      res.json({ query, items });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Unable to load found items.' });
+    }
+  });
+
   app.post('/api/lost-found/search', async (req, res) => {
     try {
       const query = String(req.body?.query || '').trim();
-      if (!query) {
-        res.status(400).json({ error: 'Please describe the lost item.' });
-        return;
-      }
-      const items = await listUnclaimedFoundItems();
-      const scored = items
-        .map((item) => ({ item, score: scoreItemMatch(query, item) }))
-        .filter((entry) => entry.score > 0)
-        .sort((a, b) => b.score - a.score);
-
-      const best = scored[0]?.item ?? null;
+      const items = await listPublicFoundItems(query);
       res.json({
         query,
-        match: best ? sanitizeFoundItemForCommuter(best, best.status === 'VERIFIED') : null,
+        items,
+        match: items[0] ?? null,
       });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Search failed.' });
+    }
+  });
+
+  app.post('/api/lost-found/claim-request', async (req, res) => {
+    try {
+      const { itemId, claimantName, claimantPhone, submittedDetail } = req.body ?? {};
+      if (!itemId) {
+        res.status(400).json({ error: 'Item ID is required.' });
+        return;
+      }
+      const result = await createLostClaimRequest({
+        itemId: String(itemId),
+        claimantName: String(claimantName || ''),
+        claimantPhone: String(claimantPhone || ''),
+        submittedDetail: String(submittedDetail || ''),
+      });
+      res.status(201).json(result);
+    } catch (err: any) {
+      const msg = String(err?.message || 'Could not submit online claim.');
+      if (msg.startsWith('NOT_FOUND:')) {
+        res.status(404).json({ error: msg.slice('NOT_FOUND:'.length) });
+        return;
+      }
+      if (msg.startsWith('CONFLICT:')) {
+        res.status(409).json({ error: msg.slice('CONFLICT:'.length) });
+        return;
+      }
+      if (msg.startsWith('VALIDATION:')) {
+        res.status(400).json({ error: msg.slice('VALIDATION:'.length) });
+        return;
+      }
+      res.status(500).json({ error: 'Could not submit online claim.' });
     }
   });
 
@@ -490,13 +894,13 @@ async function startServer() {
       if (check.verified) {
         await updateFoundItemStatus(item.id, 'VERIFIED');
         delete attemptTracker[trackerKey];
-        const revealed = sanitizeFoundItemForCommuter({ ...item, status: 'VERIFIED' }, true);
+        const revealed = sanitizeFoundItemForCommuter({ ...item, status: 'VERIFIED' }, 0);
         res.json({
           verified: true,
           attemptsRemaining: 2,
           lockedOut: false,
           item: revealed,
-          message: 'Ownership verified! Present this 4-digit OTP at the station counter.',
+          message: `Pre-verified! Please visit ${item.counter_location} with ID for physical handover.`,
         });
         return;
       }
@@ -551,15 +955,9 @@ async function startServer() {
     }
   });
 
-  // 5. Station Staff 1-Snap Logger & OTP Claim Desk
-  app.post('/api/staff-ingest', async (req, res) => {
+  // 5. Station Staff 1-Snap Logger & OTP Claim Desk (Protected by Verified Staff/Admin Bearer Session)
+  app.post('/api/staff-ingest', requireRole(['staff', 'admin']), async (req, res) => {
     try {
-      const role = req.header('x-metro-role');
-      if (role !== 'staff') {
-        res.status(403).json({ error: 'Staff role required for station item ingestion.' });
-        return;
-      }
-
       const { imageBase64, mimeType, stationName } = req.body ?? {};
       if (!imageBase64 || typeof imageBase64 !== 'string') {
         res.status(400).json({ error: 'Item photograph is required.' });
@@ -581,13 +979,8 @@ async function startServer() {
     }
   });
 
-  app.get('/api/staff/items', async (req, res) => {
+  app.get('/api/staff/items', requireRole(['staff', 'admin']), async (_req, res) => {
     try {
-      const role = req.header('x-metro-role');
-      if (role !== 'staff') {
-        res.status(403).json({ error: 'Staff role required.' });
-        return;
-      }
       const items = await listAllFoundItemsStaff();
       res.json({ items });
     } catch (err: any) {
@@ -595,15 +988,9 @@ async function startServer() {
     }
   });
 
-  app.post('/api/staff/items', async (req, res) => {
+  app.post('/api/staff/items', requireRole(['staff', 'admin']), async (req: AuthenticatedRequest, res) => {
     try {
-      const role = req.header('x-metro-role');
-      if (role !== 'staff') {
-        res.status(403).json({ error: 'Staff role required.' });
-        return;
-      }
       const {
-        staff_id,
         image_url,
         station_name,
         category,
@@ -620,7 +1007,7 @@ async function startServer() {
       }
 
       const created = await createFoundItemRecord({
-        staff_id: String(staff_id || 'staff-demo-01'),
+        staff_id: req.auth?.sub || 'staff-authenticated',
         image_url: String(image_url),
         station_name: String(station_name),
         category: String(category),
@@ -637,16 +1024,11 @@ async function startServer() {
     }
   });
 
-  app.post('/api/staff/claim', async (req, res) => {
+  app.post('/api/staff/claim', requireRole(['staff', 'admin']), async (req, res) => {
     try {
-      const role = req.header('x-metro-role');
-      if (role !== 'staff') {
-        res.status(403).json({ error: 'Staff role required.' });
-        return;
-      }
-      const { itemId, otp } = req.body ?? {};
-      if (!itemId || !otp) {
-        res.status(400).json({ error: 'Item ID and 4-digit OTP are required.' });
+      const { itemId, otp, directPhysicalCheck } = req.body ?? {};
+      if (!itemId) {
+        res.status(400).json({ error: 'Item ID is required.' });
         return;
       }
       const item = await getFoundItemById(String(itemId));
@@ -654,14 +1036,41 @@ async function startServer() {
         res.status(404).json({ error: 'Item not found.' });
         return;
       }
-      if (item.claim_otp !== String(otp).trim()) {
-        res.status(400).json({ error: 'Invalid 4-digit Claim OTP. Please recheck passenger pass.' });
-        return;
+      if (!directPhysicalCheck) {
+        if (!otp || item.claim_otp !== String(otp).trim()) {
+          res.status(400).json({ error: 'Invalid 4-digit Claim OTP. Please recheck passenger pass.' });
+          return;
+        }
       }
-      const updated = await updateFoundItemStatus(item.id, 'CLAIMED');
+      await updateFoundItemStatus(item.id, 'CLAIMED');
+      const items = await listAllFoundItemsStaff();
+      const updated = items.find((i) => i.id === item.id) ?? null;
       res.json({ item: updated });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to mark item claimed.' });
+    }
+  });
+
+  app.post('/api/staff/claim-review', requireRole(['staff', 'admin']), async (req, res) => {
+    try {
+      const { claimId, decision, staffNote } = req.body ?? {};
+      if (!claimId || (decision !== 'APPROVED' && decision !== 'REJECTED')) {
+        res.status(400).json({ error: 'Claim ID and valid decision (APPROVED or REJECTED) are required.' });
+        return;
+      }
+      const result = await reviewLostClaimRequest({
+        claimId: String(claimId),
+        decision,
+        staffNote: staffNote ? String(staffNote) : undefined,
+      });
+      res.json(result);
+    } catch (err: any) {
+      const msg = String(err?.message || 'Failed to review claim.');
+      if (msg.startsWith('NOT_FOUND:')) {
+        res.status(404).json({ error: msg.slice('NOT_FOUND:'.length) });
+        return;
+      }
+      res.status(500).json({ error: 'Failed to review claim.' });
     }
   });
 

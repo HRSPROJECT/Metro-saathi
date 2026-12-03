@@ -18,7 +18,7 @@ export interface GeocodeMatchResult {
   distanceToStationKm: number;
   accessMode: 'WALKING' | 'DRIVING';
   minutesToStation: number;
-  source: 'places_api' | 'google_geocoding' | 'pune_directory' | 'web_search';
+  source: 'places_api' | 'google_geocoding' | 'pune_directory' | 'web_search' | 'osm_nominatim';
   quotaExceeded?: boolean;
   webSources?: Array<{ title: string; uri: string }>;
 }
@@ -36,7 +36,7 @@ export interface DisambiguationCandidate {
   distanceToStationKm: number;
   accessMode: 'WALKING' | 'DRIVING';
   minutesToStation: number;
-  source: 'places_api' | 'google_geocoding' | 'web_search';
+  source: 'places_api' | 'google_geocoding' | 'web_search' | 'osm_nominatim';
 }
 
 export type ResolveLocationResult =
@@ -97,7 +97,7 @@ interface RawPlaceHit {
   categoryLabel?: string;
   lat: number;
   lng: number;
-  source: 'places_api' | 'google_geocoding' | 'web_search';
+  source: 'places_api' | 'google_geocoding' | 'web_search' | 'osm_nominatim';
 }
 
 async function searchPlacesTextApi(
@@ -238,6 +238,62 @@ async function geocodeAddressV4(
   }
 }
 
+async function searchNominatimPune(
+  query: string,
+  limit = 6
+): Promise<RawPlaceHit[]> {
+  try {
+    const q = query.toLowerCase().includes('pune') ? query : `${query}, Pune`;
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&q=${encodeURIComponent(
+      q
+    )}&viewbox=73.70,18.68,73.98,18.40&bounded=1&countrycodes=in&limit=${limit}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'MetroFlow-Pune/1.0',
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return [];
+
+    const rows = (await res.json()) as Array<{
+      place_id?: number;
+      name?: string;
+      display_name?: string;
+      type?: string;
+      lat?: string;
+      lon?: string;
+    }>;
+
+    const hits: RawPlaceHit[] = [];
+    for (const row of rows) {
+      const lat = row.lat ? Number(row.lat) : NaN;
+      const lng = row.lon ? Number(row.lon) : NaN;
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || !isInPuneMetroRegion(lat, lng)) {
+        continue;
+      }
+      const shortName =
+        row.name?.trim() ||
+        row.display_name?.split(',')[0]?.trim() ||
+        query.replace(/,\s*Pune.*$/i, '').trim();
+      if (!shortName) continue;
+      hits.push({
+        placeId: row.place_id ? `osm-${row.place_id}` : undefined,
+        name: shortName,
+        formattedAddress: row.display_name || `${shortName}, Pune, Maharashtra`,
+        categoryLabel: row.type ? row.type.replace(/_/g, ' ') : undefined,
+        lat,
+        lng,
+        source: 'osm_nominatim',
+      });
+    }
+    return hits;
+  } catch {
+    return [];
+  }
+}
+
 function deduplicateHits(hits: RawPlaceHit[]): RawPlaceHit[] {
   const unique: RawPlaceHit[] = [];
   for (const hit of hits) {
@@ -349,13 +405,19 @@ export async function resolvePuneLocation(query: string): Promise<ResolveLocatio
     };
   }
 
-  // 3. Google Places API (New) Text Search biased to Pune
+  // 3. Google Places API (New) Text Search biased to Pune (with OpenStreetMap Nominatim fallback)
   const placesRes = await searchPlacesTextApi(`${cleaned} Pune`, 6);
   let quotaExceeded = placesRes.quotaExceeded;
   let distinctHits = deduplicateHits(placesRes.hits);
+  const usingGoogleResults = distinctHits.length > 0 && !quotaExceeded;
   let webSources: Array<{ title: string; uri: string }> = [];
 
-  // 4. Web Search Grounding via Gemini + googleSearch when Places finds 0 or only 1 hit
+  if (distinctHits.length === 0) {
+    const osmHits = await searchNominatimPune(cleaned, 6);
+    distinctHits = deduplicateHits(osmHits);
+  }
+
+  // 4. Web Search Grounding via Gemini + googleSearch when search finds 0 or only 1 hit
   //    (helps fix typos like "phoneix mall" or discover multi-branch places like Phoenix Marketcity vs Wakad)
   if (distinctHits.length < 2) {
     try {
@@ -364,42 +426,69 @@ export async function resolvePuneLocation(query: string): Promise<ResolveLocatio
 
       if (webRes.candidates.length > 0) {
         const resolvedFromWeb: RawPlaceHit[] = [];
+        const hasMapsKey = Boolean(process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY);
         for (const hint of webRes.candidates.slice(0, 4)) {
-          const placeCheck = await searchPlacesTextApi(hint.searchQuery, 1);
-          if (placeCheck.quotaExceeded) quotaExceeded = true;
-          if (placeCheck.hits.length > 0) {
-            resolvedFromWeb.push({
-              ...placeCheck.hits[0],
-              source: 'web_search',
-            });
-          } else {
-            const geoCheck = await geocodeAddressV4(hint.searchQuery);
-            if (geoCheck.quotaExceeded) quotaExceeded = true;
-            if (geoCheck.hit) {
+          if (hasMapsKey && !quotaExceeded) {
+            const placeCheck = await searchPlacesTextApi(hint.searchQuery, 1);
+            if (placeCheck.quotaExceeded) quotaExceeded = true;
+            if (placeCheck.hits.length > 0) {
               resolvedFromWeb.push({
-                ...geoCheck.hit,
-                name: hint.name,
+                ...placeCheck.hits[0],
                 source: 'web_search',
               });
+              continue;
             }
+            if (!quotaExceeded) {
+              const geoCheck = await geocodeAddressV4(hint.searchQuery);
+              if (geoCheck.quotaExceeded) quotaExceeded = true;
+              if (geoCheck.hit) {
+                resolvedFromWeb.push({
+                  ...geoCheck.hit,
+                  name: hint.name,
+                  source: 'web_search',
+                });
+                continue;
+              }
+            }
+          }
+          // OpenStreetMap Nominatim resolution when Google Maps is absent or quota-exceeded
+          const osmFallback = await searchNominatimPune(hint.searchQuery, 1);
+          if (osmFallback.length > 0) {
+            resolvedFromWeb.push({
+              ...osmFallback[0],
+              name: hint.name,
+              source: 'osm_nominatim',
+            });
           }
         }
 
         if (resolvedFromWeb.length > 0) {
-          distinctHits = deduplicateHits([...distinctHits, ...resolvedFromWeb]);
+          // Keep Google vs OSM cleanly separated
+          const baseHits = usingGoogleResults
+            ? distinctHits
+            : distinctHits.filter((h) => h.source === 'osm_nominatim');
+          distinctHits = deduplicateHits([...baseHits, ...resolvedFromWeb]);
         }
       }
     } catch {
-      // Proceed with whatever Places/Geocoding hits we have
+      // Proceed with whatever Places/Geocoding/OSM hits we have
     }
   }
 
-  // 5. Fallback to Geocoding API v4 for street addresses / neighborhoods
+  // 5. Fallback to Geocoding API v4 (and Nominatim if still empty) for street addresses / neighborhoods
   if (distinctHits.length === 0) {
-    const geoRes = await geocodeAddressV4(`${cleaned}, Pune, Maharashtra, India`);
-    if (geoRes.quotaExceeded) quotaExceeded = true;
-    if (geoRes.hit) {
-      distinctHits = [geoRes.hit];
+    if (!quotaExceeded) {
+      const geoRes = await geocodeAddressV4(`${cleaned}, Pune, Maharashtra, India`);
+      if (geoRes.quotaExceeded) quotaExceeded = true;
+      if (geoRes.hit) {
+        distinctHits = [geoRes.hit];
+      }
+    }
+    if (distinctHits.length === 0) {
+      const osmGeo = await searchNominatimPune(cleaned, 3);
+      if (osmGeo.length > 0) {
+        distinctHits = deduplicateHits(osmGeo);
+      }
     }
   }
 

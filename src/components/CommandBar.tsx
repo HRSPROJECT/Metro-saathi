@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Keyboard, Loader2, Mic, Send, Square, X } from 'lucide-react';
 import { findNearestStation, type ComputedRoute, type MetroStation } from '../data/puneMetro';
 import type { FoundItemPublic } from '../lib/supabase';
+import { TRANSLATIONS, type AppLang } from '../lib/i18n';
 
 export interface PlaceCandidate {
   id: string;
@@ -16,7 +17,7 @@ export interface PlaceCandidate {
   distanceToStationKm: number;
   accessMode: 'WALKING' | 'DRIVING';
   minutesToStation: number;
-  source: 'places_api' | 'google_geocoding' | 'web_search';
+  source: 'places_api' | 'google_geocoding' | 'web_search' | 'osm_nominatim';
 }
 
 export interface RouteEndpointPoint {
@@ -65,6 +66,7 @@ export type CommandPayload =
       transcript: string;
       language_detected: 'en' | 'hi' | 'mr';
       query: string;
+      items?: FoundItemPublic[];
       match: FoundItemPublic | null;
     }
   | {
@@ -75,6 +77,7 @@ export type CommandPayload =
     };
 
 interface CommandBarProps {
+  lang: AppLang;
   originStationId: string;
   userCoords: { lat: number; lng: number } | null;
   onUserCoordsDetected?: (coords: { lat: number; lng: number }, nearestStationId: string) => void;
@@ -141,12 +144,14 @@ function pickSupportedAudioMime(): string | undefined {
 }
 
 export default function CommandBar({
+  lang,
   originStationId,
   userCoords,
   onUserCoordsDetected,
   onCommandResult,
   onQuotaExceeded,
 }: CommandBarProps) {
+  const t = TRANSLATIONS[lang].command;
   const [micState, setMicState] = useState<'IDLE' | 'REQUESTING' | 'RECORDING' | 'PROCESSING'>(
     'IDLE'
   );
@@ -448,7 +453,7 @@ export default function CommandBar({
               type="text"
               value={textInput}
               onChange={(e) => setTextInput(e.target.value)}
-              placeholder="Try: I want to go to Ramwadi or Phoenix Mall"
+              placeholder={t.placeholder}
               className="flex-1 min-h-[40px] px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
             />
             <button
@@ -457,70 +462,77 @@ export default function CommandBar({
               className="min-h-[40px] px-4 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
             >
               <Send className="w-3.5 h-3.5" />
-              Run
+              {t.run}
             </button>
           </form>
         )}
 
-        <div className="flex items-center gap-2 bg-slate-900/95 backdrop-blur-md text-white p-1.5 rounded-2xl shadow-xl border border-slate-700/80">
-          <button
-            type="button"
-            onPointerDown={handleMicPointerDown}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                handleMicPointerDown();
-              }
-            }}
-            disabled={isBusy}
-            className={`min-h-[46px] px-5 rounded-xl font-medium text-sm flex items-center gap-2.5 transition-all select-none touch-none whitespace-nowrap ${
-              micState === 'RECORDING'
-                ? 'bg-rose-600 hover:bg-rose-500 text-white ring-4 ring-rose-400/35'
-                : 'bg-violet-600 hover:bg-violet-500 text-white'
-            } disabled:opacity-70`}
-          >
-            {micState === 'PROCESSING' || micState === 'REQUESTING' ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : micState === 'RECORDING' ? (
-              <Square className="w-3.5 h-3.5 fill-current animate-pulse" />
-            ) : (
-              <Mic className="w-4 h-4" />
-            )}
-            <span>
-              {micState === 'PROCESSING'
-                ? 'Locating & Routing…'
-                : micState === 'REQUESTING'
-                  ? 'Starting Mic…'
-                  : micState === 'RECORDING'
-                    ? `Listening (${elapsedSec}s) · Tap to Send`
-                    : 'Tap or Hold to Speak Command'}
-            </span>
-          </button>
+        <div className="flex flex-col items-center gap-1">
+          <div className="flex items-center gap-2 bg-slate-900/95 backdrop-blur-md text-white p-1.5 rounded-2xl shadow-2xl border border-slate-700/80 ring-4 ring-slate-900/10">
+            <button
+              type="button"
+              onPointerDown={handleMicPointerDown}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleMicPointerDown();
+                }
+              }}
+              disabled={isBusy}
+              className={`min-h-[48px] px-5 rounded-xl font-semibold text-sm flex items-center gap-2.5 transition-all select-none touch-none whitespace-nowrap ${
+                micState === 'RECORDING'
+                  ? 'bg-rose-600 hover:bg-rose-500 text-white ring-4 ring-rose-400/35'
+                  : 'bg-violet-600 hover:bg-violet-500 text-white'
+              } disabled:opacity-70`}
+            >
+              {micState === 'PROCESSING' || micState === 'REQUESTING' ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : micState === 'RECORDING' ? (
+                <Square className="w-3.5 h-3.5 fill-current animate-pulse" />
+              ) : (
+                <Mic className="w-4 h-4" />
+              )}
+              <span>
+                {micState === 'PROCESSING'
+                  ? t.processingLabel
+                  : micState === 'REQUESTING'
+                    ? t.startingMic
+                    : micState === 'RECORDING'
+                      ? `${t.listeningLabel} (${elapsedSec}s)`
+                      : t.tapHoldLabel}
+              </span>
+            </button>
 
-          {micState === 'RECORDING' ? (
-            <button
-              type="button"
-              onClick={cancelRecording}
-              title="Cancel recording"
-              aria-label="Cancel voice recording"
-              className="min-h-[46px] min-w-[46px] rounded-xl flex items-center justify-center bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setShowTextBar((prev) => !prev)}
-              title="Toggle single-line text command"
-              aria-label="Toggle text command input"
-              className={`min-h-[46px] min-w-[46px] rounded-xl flex items-center justify-center transition-colors ${
-                showTextBar
-                  ? 'bg-slate-700 text-cyan-300'
-                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-              }`}
-            >
-              <Keyboard className="w-4 h-4" />
-            </button>
+            {micState === 'RECORDING' ? (
+              <button
+                type="button"
+                onClick={cancelRecording}
+                title="Cancel recording"
+                aria-label="Cancel voice recording"
+                className="min-h-[48px] min-w-[48px] rounded-xl flex items-center justify-center bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowTextBar((prev) => !prev)}
+                title="Type command instead"
+                aria-label="Toggle text command input"
+                className={`min-h-[48px] min-w-[48px] rounded-xl flex items-center justify-center transition-colors ${
+                  showTextBar
+                    ? 'bg-slate-700 text-cyan-300'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                }`}
+              >
+                <Keyboard className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+          {micState === 'IDLE' && !showTextBar && (
+            <span className="text-[11px] font-medium text-slate-700 bg-white/90 backdrop-blur-sm px-2.5 py-0.5 rounded-md border border-slate-200/80 shadow-sm">
+              {t.helperBadge}
+            </span>
           )}
         </div>
       </div>
